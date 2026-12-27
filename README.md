@@ -100,4 +100,5 @@ npm run test:e2e   # 可选：需要可启动 Edge/Chromium 的桌面环境
 
 ## 贡献者
 
-- [DeepSeek](https://github.com/deepseek) — AI 协作：参与代码实现、测试与文档整理。
+- **DeepSeek** — 代码实现、测试与文档整理。
+- **chatGPT**、**Kimi K3** — 整体规划与技术实现思路
