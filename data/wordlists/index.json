@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "lists": [
+    {
+      "id": "cet4",
+      "label": "CET4",
+      "title": "大学英语四级",
+      "sort_order": 10,
+      "kind": "external-list",
+      "source_file": "english-vocabulary-master/full_line_jsonl/full/正序/四级.jsonl",
+      "source_format": "jsonl-headWord",
+      "source_group_field": "bookId",
+      "source_name": "KyleBing/english-vocabulary · 四级",
+      "source_url": "https://github.com/KyleBing/english-vocabulary",
+      "license": "BSD-3-Clause",
+      "license_url": "https://github.com/KyleBing/english-vocabulary/blob/master/LICENSE",
+      "source_sha256": "65dab88fee4eca12f4bcefd02b1a31a506f4d1cf8a6d46ffc6a46db3d635df59",
+      "source_note": "资料包的四级正序文件合并三个子册，共 7,508 行、4,544 个去重词头；另有 4,901 词的乱序表，其词头全部包含在本表内，未重复计入。该表不是官方考纲，只取其词头作为检索范围。"
+    },
+    {
+      "id": "cet6",
+      "label": "CET6",
+      "title": "大学英语六级",
+      "sort_order": 20,
+      "kind": "external-list",
+      "source_file": "english-vocabulary-master/full_line_jsonl/full/正序/六级.jsonl",
+      "source_format": "jsonl-headWord",
+      "source_group_field": "bookId",
+      "source_name": "KyleBing/english-vocabulary · 六级",
+      "source_url": "https://github.com/KyleBing/english-vocabulary",
+      "license": "BSD-3-Clause",
+      "license_url": "https://github.com/KyleBing/english-vocabulary/blob/master/LICENSE",
+      "source_sha256": "cddace0573567b5509e4434aa983a33e9fb2ef0146e8e7bbded8f632502b5a28",
+      "source_note": "资料包的六级正序文件合并三个子册，共 5,651 行、3,992 个原始词头；按大小写归一后 Catholic 与 catholic 合并，得到 3,991 个检索词头。按资料包说明采用正序完整表；该表不是官方考纲，只取其词头作为检索范围。"
+    },
+    {
+      "id": "ielts",
+      "label": "雅思 IELTS",
+      "title": "雅思",
+      "sort_order": 30,
+      "kind": "external-list",
+      "source_file": "english-vocabulary-master/full_line_jsonl/full/正序/雅思.jsonl",
+      "source_format": "jsonl-headWord",
+      "source_group_field": "bookId",
+      "source_name": "KyleBing/english-vocabulary · 雅思",
+      "source_url": "https://github.com/KyleBing/english-vocabulary",
+      "license": "BSD-3-Clause",
+      "license_url": "https://github.com/KyleBing/english-vocabulary/blob/master/LICENSE",
+      "source_sha256": "17186418d93ccf6e6749bc9cca6a5b6e5c9897d4787321cec238a6babb7d987b",
+      "source_note": "资料包的雅思正序文件合并两个子册，共 7,002 行、5,275 个去重词头，其中保留 20 个多词短语；另有 3,427 词的乱序表，其词头全部包含在本表内，未重复计入。该资料包不是官方雅思词表，主要取其词头作为检索范围。",
+      "source_only": {
+        "a calculated crime": {
+          "translation": "有预谋的犯罪",
+          "pos": "phrase",
+          "note": "ECDICT 与 kaikki 均没有该短语的独立词条；中文释义取自雅思词表原文，卡片会标明词表来源。"
+        }
+      }
+    },
+    {
+      "id": "kaoyan",
+      "label": "考研",
+      "title": "考研英语词汇",
+      "sort_order": 40,
+      "kind": "external-list",
+      "source_file": "english-vocabulary-master/full_line_jsonl/full/正序/考研.jsonl",
+      "source_format": "jsonl-headWord",
+      "source_group_field": "bookId",
+      "source_name": "KyleBing/english-vocabulary · 考研",
+      "source_url": "https://github.com/KyleBing/english-vocabulary",
+      "license": "BSD-3-Clause",
+      "license_url": "https://github.com/KyleBing/english-vocabulary/blob/master/LICENSE",
+      "source_sha256": "a827f1e27bb9a9d81777cd018afdae5328a825c8ced7c1367c88df7cbdaea377",
+      "source_note": "资料包把考研词表分为三册合并的正序文件，共 9,602 行、5,057 个原始词头；本索引按大小写和附加符号归一后得到 5,046 个检索词头。另有的 1,341 词乱序表是本表的子集，本索引采用完整考研词表。该表不是官方考纲，只取其词头作为检索范围。",
+      "ecdict_aliases": {
+        "vs.": "vs"
+      },
+      "exclusions": {
+        "a.": "原条目把词头 a. 标为“天主教徒”，与词头明显不匹配，按异常条目排除。"
+      }
+    }
+  ]
+}

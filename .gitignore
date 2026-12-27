@@ -1,0 +1,18 @@
+node_modules/
+.npm-cache/
+.pipeline-cache/
+test-results/
+.build-standalone/
+.dist-smoke/
+.qa-*/
+.ptc-repl-*/
+dist/
+*.log
+__pycache__/
+*.pyc
+*.sqlite.tmp
+
+# 大型原始词典来源，不进入 Git；运行时词库是 app/data/dict.sqlite
+english-vocabulary-master/
+kaikki.org-dictionary-English.jsonl
+stardict.db

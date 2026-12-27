@@ -1,0 +1,682 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f3efe5" />
+    <meta
+      name="description"
+      content="本地背单词应用：先回忆、翻面核对、按真实感受评分，以词源与构词为知识导航，以 FSRS 安排复习。"
+    />
+    <title>词源 · 背单词</title>
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='12' fill='%231e2c24'/%3E%3Cpath d='M20 33V19M20 23c-5.5 0-9-3.4-9.5-8.7 5.4-.2 9.2 2.7 9.5 8.7ZM20 17c5.4 0 8.8-3.2 9.4-8.4-5.3-.2-9 2.6-9.4 8.4ZM11 33h18' fill='none' stroke='%23f4ead4' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <header class="topbar">
+        <div class="topbar-inner">
+          <a class="brand" href="./" aria-label="词源 · 今日学习">
+            <span class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 40 40" role="img">
+                <path d="M20 33V19" />
+                <path d="M20 23c-5.5 0-9-3.4-9.5-8.7 5.4-.2 9.2 2.7 9.5 8.7Z" />
+                <path d="M20 17c5.4 0 8.8-3.2 9.4-8.4-5.3-.2-9 2.6-9.4 8.4Z" />
+                <path d="M11 33h18" />
+                <circle cx="20" cy="21" r="1.6" class="brand-dot" />
+              </svg>
+            </span>
+            <span class="brand-text">
+              <span class="brand-name">词源</span>
+              <span class="brand-sub">WORD ORIGIN</span>
+            </span>
+          </a>
+
+          <div class="header-badge" aria-label="词库信息">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="header-badge-text">正在载入词库…</span>
+          </div>
+
+          <nav class="top-actions" aria-label="主导航">
+            <button class="text-btn top-btn" id="btn-info" type="button">
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <circle cx="10" cy="10" r="7.5" />
+                <path d="M10 9v5M10 6.2v.2" />
+              </svg>
+              <span>词库与来源</span>
+            </button>
+            <button class="text-btn top-btn top-btn-strong" id="btn-settings" type="button">
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <path d="M3.5 6h8.7M15.2 6h1.3M3.5 14h2.3M8.8 14h7.7" />
+                <circle cx="13.6" cy="6" r="1.7" />
+                <circle cx="7.3" cy="14" r="1.7" />
+              </svg>
+              <span>数据与设置</span>
+            </button>
+          </nav>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <section class="study-column" aria-label="今日学习">
+          <section id="loading-view" class="surface-panel loading-panel" aria-live="polite">
+            <span class="spinner" aria-hidden="true"></span>
+            <p class="eyebrow">OPENING YOUR DECK</p>
+            <h1>正在准备今日词卡</h1>
+            <p class="loading-copy">本地词典与学习记录载入中，不需要联网。</p>
+          </section>
+
+          <section id="error-view" class="surface-panel error-panel" hidden role="alert">
+            <p class="eyebrow">SOMETHING NEEDS ATTENTION</p>
+            <h1>词卡暂时打不开</h1>
+            <p id="error-message" class="loading-copy"></p>
+            <p class="error-hint">
+              请确认通过 <code>npm start</code> 打开页面（而非直接双击 HTML 文件），然后刷新重试。
+            </p>
+          </section>
+
+          <div id="study-view" hidden>
+            <div class="study-heading">
+              <div>
+                <p class="eyebrow">RECALL · REVIEW · REMEMBER</p>
+                <h1>今日词卡</h1>
+                <p class="study-sub" id="session-sub">先主动回忆，再翻面核对。</p>
+              </div>
+              <div class="queue-pill" id="queue-position">还剩 0 张</div>
+            </div>
+
+            <section id="deck-panel" class="deck-panel" aria-labelledby="deck-panel-title">
+              <div class="deck-panel-head">
+                <div>
+                  <p class="eyebrow">TARGET DECK</p>
+                  <h2 id="deck-panel-title">选择背诵词库</h2>
+                </div>
+                <p>切换后，所有待学新词与到期复习都只来自所选词表范围。</p>
+              </div>
+              <div id="deck-picker" class="deck-picker" role="group" aria-label="选择背诵词库"></div>
+              <p id="current-deck-note" class="deck-scope-note"></p>
+            </section>
+
+            <article id="card" class="flashcard" tabindex="-1" aria-labelledby="word">
+              <header class="card-head">
+                <div class="card-head-left">
+                  <span id="card-kind" class="kind-pill">新词</span>
+                  <span id="card-pos" class="card-pos">名词</span>
+                </div>
+                <span id="card-counter" class="card-counter">01 / 20</span>
+              </header>
+
+              <div class="card-body">
+                <div class="word-block">
+                  <p id="card-kicker" class="eyebrow card-kicker">先回忆，再翻面</p>
+                  <h2 id="word" class="word" lang="en">—</h2>
+                  <p id="phonetic" class="phonetic" lang="en"></p>
+                </div>
+
+                <div id="front-prompt" class="front-prompt">
+                  <p class="front-question">这个词是什么意思？</p>
+                  <p class="front-hint">在脑海里组织释义和用法，然后翻开核对。</p>
+                  <button id="btn-reveal" class="primary-btn reveal-btn" type="button">
+                    <span>翻面核对</span>
+                    <kbd>Space</kbd>
+                  </button>
+                </div>
+
+                <div id="answer" class="answer" hidden aria-live="polite">
+                  <div class="answer-rule"><span>核对答案</span></div>
+
+                  <div class="meaning-block">
+                    <p class="section-label">中文释义 <span id="meaning-cn-source">ECDICT</span></p>
+                    <div id="meaning-cn" class="meaning-cn"></div>
+                  </div>
+
+                  <div class="meaning-block">
+                    <p class="section-label">英文释义 <span>kaikki · Wiktionary</span></p>
+                    <div id="meaning-en" class="meaning-en"></div>
+                  </div>
+
+                  <div id="examples-block" class="examples-block">
+                    <p class="section-label">例句 <span>kaikki · Wiktionary</span></p>
+                    <ol id="examples-list" class="examples-list"></ol>
+                  </div>
+
+                </div>
+              </div>
+            </article>
+
+            <section id="rating-area" class="rating-area" hidden>
+              <div class="rating-head">
+                <p>核对之后，按真实感受评分</p>
+                <span>也可以按键盘 <kbd>1</kbd>–<kbd>4</kbd></span>
+              </div>
+              <div class="rating-grid" role="group" aria-label="回忆质量评分">
+                <button class="rate-btn rate-again" type="button" data-rating="1">
+                  <span class="rate-top"><kbd>1</kbd><span class="rate-name">忘记 <em>Again</em></span></span>
+                  <span class="rate-desc">没想起 / 想错了</span>
+                  <span class="rate-interval" data-interval="1">—</span>
+                </button>
+                <button class="rate-btn rate-hard" type="button" data-rating="2">
+                  <span class="rate-top"><kbd>2</kbd><span class="rate-name">费力 <em>Hard</em></span></span>
+                  <span class="rate-desc">费力才想起</span>
+                  <span class="rate-interval" data-interval="2">—</span>
+                </button>
+                <button class="rate-btn rate-good" type="button" data-rating="3">
+                  <span class="rate-top"><kbd>3</kbd><span class="rate-name">记得 <em>Good</em></span></span>
+                  <span class="rate-desc">正常想起</span>
+                  <span class="rate-interval" data-interval="3">—</span>
+                </button>
+                <button class="rate-btn rate-easy" type="button" data-rating="4">
+                  <span class="rate-top"><kbd>4</kbd><span class="rate-name">秒答 <em>Easy</em></span></span>
+                  <span class="rate-desc">毫不费力</span>
+                  <span class="rate-interval" data-interval="4">—</span>
+                </button>
+              </div>
+            </section>
+          </div>
+
+          <section id="done-view" class="surface-panel done-panel" hidden aria-live="polite">
+            <div class="done-emblem" aria-hidden="true">
+              <svg viewBox="0 0 64 64">
+                <circle cx="32" cy="32" r="27" />
+                <path d="m21 32.5 7.3 7.2L43.5 24" />
+              </svg>
+            </div>
+            <p id="done-eyebrow" class="eyebrow">TODAY'S PLAN COMPLETE</p>
+            <h2 id="done-title">今日任务完成</h2>
+            <p id="done-desc" class="done-desc"></p>
+            <div class="done-stats">
+              <div><strong id="done-new">0</strong><span id="done-new-label">今日新词</span></div>
+              <div><strong id="done-reviews">0</strong><span id="done-reviews-label">今日评分</span></div>
+              <div><strong id="done-due-left">0</strong><span id="done-due-left-label">顺延复习</span></div>
+            </div>
+            <p id="done-next" class="done-next"></p>
+            <div class="done-actions">
+              <button id="btn-skip-break" class="primary-btn" type="button" hidden>
+                跳过休息，继续完成剩余背诵计划
+              </button>
+              <button id="btn-done-refresh" class="primary-btn" type="button">刷新今日队列</button>
+              <button id="btn-done-info" class="soft-btn" type="button">查看词库说明</button>
+            </div>
+          </section>
+        </section>
+
+        <aside class="side-column" aria-label="学习面板">
+          <div class="side-customizer">
+            <div class="side-toolbar">
+              <span class="side-toolbar-label">右侧卡片</span>
+              <button
+                id="btn-sidebar-customize"
+                class="side-customize-btn"
+                type="button"
+                aria-expanded="false"
+                aria-controls="sidebar-customize-panel"
+              >
+                <svg viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="M3.5 6h4M11 6h5.5M3.5 14h6.5M13.5 14h3" />
+                  <circle cx="9.2" cy="6" r="1.7" />
+                  <circle cx="11.8" cy="14" r="1.7" />
+                </svg>
+                <span>显示设置</span>
+              </button>
+            </div>
+            <div
+              id="sidebar-customize-panel"
+              class="sidebar-customize-panel"
+              role="group"
+              aria-label="自定义右侧卡片显示"
+              hidden
+            >
+              <p class="sidebar-customize-title">选择要显示的内容</p>
+              <label class="side-option">
+                <input type="checkbox" data-sidebar-card="dailyPlan" checked />
+                <span><strong>今日计划</strong><small>DAILY PLAN</small></span>
+              </label>
+              <label class="side-option">
+                <input type="checkbox" data-sidebar-card="etymology" checked />
+                <span><strong>探索词源与构词</strong><small>ETYMOLOGY</small></span>
+              </label>
+              <label class="side-option">
+                <input type="checkbox" data-sidebar-card="nextReview" checked />
+                <span><strong>下一次复习</strong><small>NEXT REVIEW</small></span>
+              </label>
+              <label class="side-option">
+                <input type="checkbox" data-sidebar-card="howItWorks" checked />
+                <span><strong>使用说明</strong><small>HOW IT WORKS</small></span>
+              </label>
+              <label class="side-option">
+                <input type="checkbox" data-sidebar-card="deckSelector" checked />
+                <span><strong>选择背诵词库</strong><small>DECK SELECTOR</small></span>
+              </label>
+              <div class="sidebar-customize-foot">
+                <span>选择会自动保存</span>
+                <button id="btn-sidebar-customize-done" class="side-done-btn" type="button">完成</button>
+              </div>
+            </div>
+          </div>
+
+          <section id="daily-plan-card" class="plan-card">
+            <div class="plan-orbit plan-orbit-one" aria-hidden="true"></div>
+            <div class="plan-orbit plan-orbit-two" aria-hidden="true"></div>
+
+            <header class="plan-head">
+              <div>
+                <p class="eyebrow">DAILY PLAN</p>
+                <h2>今日计划</h2>
+              </div>
+              <time id="today-date" class="plan-date"></time>
+            </header>
+
+            <div class="plan-progress">
+              <div class="ring-wrap">
+                <svg class="progress-ring" viewBox="0 0 120 120" role="img" aria-label="今日新词进度">
+                  <circle class="ring-track" cx="60" cy="60" r="50"></circle>
+                  <circle id="ring-fill" class="ring-fill" cx="60" cy="60" r="50"></circle>
+                </svg>
+                <div class="ring-label">
+                  <strong id="ring-percent">0%</strong>
+                  <span>今日新词</span>
+                </div>
+              </div>
+              <div class="plan-summary">
+                <p id="plan-summary-title" class="plan-summary-title">从第一张开始</p>
+                <p id="plan-summary-text" class="plan-summary-text">先回忆，再翻面核对，按真实感受评分。</p>
+              </div>
+            </div>
+
+            <dl class="plan-stats">
+              <div>
+                <dt>到期复习</dt>
+                <dd id="stat-due">0</dd>
+                <small id="stat-due-note">当前到期</small>
+              </div>
+              <div>
+                <dt>今日新词</dt>
+                <dd><span id="stat-new-done">0</span><span class="dd-divider">/</span><span id="stat-new-target">20</span></dd>
+                <small id="stat-new-note">每日固定配额</small>
+              </div>
+              <div>
+                <dt>词库已学</dt>
+                <dd><span id="stat-total-done">0</span><span class="dd-divider">/</span><span id="stat-total-target">100</span></dd>
+                <small id="stat-total-label">词库词条</small>
+              </div>
+            </dl>
+          </section>
+
+          <section id="etymology-card" class="side-card etymology-card" aria-labelledby="etymology-card-title">
+            <header class="etymology-card-head">
+              <div>
+                <p class="eyebrow">ETYMOLOGY &amp; WORD FORMATION</p>
+                <h3 id="etymology-card-title">探索词源与构词</h3>
+              </div>
+              <span id="etymology-word" class="etymology-word" lang="en" aria-label="当前词">—</span>
+            </header>
+            <p id="etymology-placeholder" class="etymology-placeholder">正在载入当前词…</p>
+            <div id="etymology-content" class="etymology-content" hidden>
+              <section id="parts-block" class="etym-section">
+                <h3>
+                  现代构词拆解
+                  <span id="parts-source" class="source-badge" data-source="dict">词典原文</span>
+                  <small>与历史词源分开标注</small>
+                </h3>
+                <div id="parts-list" class="parts-list"></div>
+                <p id="parts-note" class="parts-note" hidden></p>
+              </section>
+
+              <section id="chain-block" class="etym-section">
+                <h3>词源链 <small>由今溯古</small></h3>
+                <ol id="chain-list" class="chain-list"></ol>
+                <p id="chain-empty" class="empty-soft" hidden>
+                  本词暂无结构化词源链，可参考下方词典词源原文。
+                </p>
+              </section>
+
+              <section id="note-block" class="etym-section">
+                <h3>词典词源原文 <span class="source-badge" data-source="dict">词典原文</span></h3>
+                <blockquote id="etym-note" class="etym-note"></blockquote>
+              </section>
+
+              <section id="origin-explanation-block" class="etym-section">
+                <h3>
+                  词源解释
+                  <span class="source-badge" data-source="ai">AI 生成</span>
+                  <small>按需调用</small>
+                </h3>
+                <p class="etym-service-copy">
+                  根据上面的词源链，用中文说明这个词从较早来源到现代英语的流变。只有点击下方按钮后才会调用 API。
+                </p>
+                <p id="origin-explanation" class="origin-explanation" hidden></p>
+                <div class="hook-actions">
+                  <button id="btn-generate-origin-explanation" class="soft-btn" type="button">
+                    生成词源解释
+                  </button>
+                  <span id="origin-explanation-status" class="hook-status"></span>
+                </div>
+              </section>
+
+              <section id="hook-block" class="etym-section">
+                <h3>
+                  AI 记忆钩子
+                  <span id="hook-source" class="source-badge" data-source="ai">AI 生成</span>
+                  <small>按需调用</small>
+                </h3>
+                <p id="memory-hook" class="memory-hook" hidden></p>
+                <p id="hook-empty" class="empty-soft" hidden>
+                  本词尚未生成记忆钩子。点击下方按钮后才会调用 API。
+                </p>
+                <div class="hook-actions">
+                  <button id="btn-generate-hook" class="soft-btn" type="button">生成记忆钩子</button>
+                  <span id="hook-status" class="hook-status"></span>
+                </div>
+              </section>
+
+              <section id="root-network" class="root-network" hidden aria-live="polite"></section>
+
+              <p class="etym-credit">
+                词源与构词原文来自 Wiktionary（经 kaikki.org 离线抽取）· CC BY-SA 4.0
+              </p>
+            </div>
+          </section>
+
+          <section id="next-review-card" class="side-card next-card">
+            <p class="eyebrow">NEXT REVIEW</p>
+            <h3 id="next-due-title">下一次复习</h3>
+            <p id="next-due-text" class="side-copy">完成第一张卡片后，这里会显示接下来的复习安排。</p>
+            <button id="btn-refresh" class="side-refresh" type="button">
+              <svg viewBox="0 0 20 20" aria-hidden="true">
+                <path d="M16.2 7.2A6.6 6.6 0 1 0 16.5 12" />
+                <path d="M16.3 3.6v3.8h-3.8" />
+              </svg>
+              <span>刷新今日队列</span>
+            </button>
+          </section>
+
+          <section id="how-it-works-card" class="side-card method-card">
+            <p class="eyebrow">HOW IT WORKS</p>
+            <h3>三步，让记忆留在长期里</h3>
+            <ol class="method-steps">
+              <li><span>01</span><div><strong>先主动回忆</strong><p>正面只给单词与音标，释义保持遮挡。</p></div></li>
+              <li><span>02</span><div><strong>翻面核对</strong><p>对照中英释义与例句，诚实判断有没有想起。</p></div></li>
+              <li><span>03</span><div><strong>交给 FSRS-6</strong><p>四档评分映射到下一次间隔；超限复习自动顺延。</p></div></li>
+            </ol>
+            <p class="method-foot">不使用自研遗忘公式。目标记忆率 0.9，参数取 ts-fsrs 官方预设。</p>
+          </section>
+
+          <p id="sidebar-empty-note" class="sidebar-empty-note" hidden>
+            右侧卡片已全部隐藏。点击上方“显示设置”可随时重新开启。
+          </p>
+        </aside>
+      </main>
+
+      <footer class="footer">
+        <p>
+          词源与例句：<a href="https://kaikki.org/dictionary/English/" target="_blank" rel="noreferrer">kaikki.org / Wiktionary</a>
+          <span class="footer-sep">·</span>
+          词表与中文释义：<a href="https://github.com/skywind3000/ECDICT" target="_blank" rel="noreferrer">ECDICT</a>
+          <span class="footer-sep">·</span>
+          CC BY-SA 4.0
+        </p>
+        <p class="footer-quiet">本地应用 v0.7.0 · 学习数据只保存在此浏览器中，请定期导出备份。</p>
+      </footer>
+
+      <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    </div>
+
+    <dialog id="onboarding-dialog" class="modal onboarding-modal" aria-labelledby="onboarding-title">
+      <form id="onboarding-form" novalidate>
+        <header class="modal-head">
+          <div>
+            <p class="eyebrow">FIRST-TIME SETUP</p>
+            <h2 id="onboarding-title">先定下每日背诵节奏</h2>
+          </div>
+        </header>
+
+        <div class="modal-body">
+          <section class="modal-section">
+            <p class="modal-copy">
+              每日单词数按当天完成的<strong>总卡片数</strong>计算，包含新词和到期复习。达到休息点后，如果队列里还有内容，系统会暂停并让你选择是否跳过休息。
+            </p>
+            <div class="form-grid">
+              <label class="field">
+                <span>每日单词数 <em>按总卡片数计</em></span>
+                <input
+                  id="onboarding-total"
+                  name="totalCards"
+                  type="number"
+                  min="1"
+                  max="2000"
+                  step="1"
+                  inputmode="numeric"
+                  placeholder="例如 60"
+                  required
+                />
+                <small>范围 1–2000 张。每日新词最多 600 张；总目标高于 600 时，超出部分需要由到期复习补足。之后可在“数据与设置”里单独调整。</small>
+              </label>
+              <label class="field">
+                <span>每完成多少张暂停休息</span>
+                <input
+                  id="onboarding-break-every"
+                  name="breakEvery"
+                  type="number"
+                  min="0"
+                  max="599"
+                  step="1"
+                  inputmode="numeric"
+                  placeholder="例如 20"
+                  required
+                />
+                <small>必须小于每日单词数；填 0 表示不主动暂停。之后可在“数据与设置”里修改。</small>
+              </label>
+            </div>
+            <p id="onboarding-error" class="form-note form-error" role="alert" hidden></p>
+            <p class="form-note">
+              这里设置的是每天的计划总量，不会要求你一次坐到底。完成一段后先休息，想继续时点击“跳过休息，继续完成剩余背诵计划”即可。
+            </p>
+          </section>
+        </div>
+
+        <footer class="modal-actions">
+          <button class="primary-btn" type="submit">开始今日学习</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog id="settings-dialog" class="modal" aria-labelledby="settings-title">
+      <form id="settings-form" novalidate>
+        <header class="modal-head">
+          <div>
+            <p class="eyebrow">SETTINGS &amp; DATA</p>
+            <h2 id="settings-title">数据与设置</h2>
+          </div>
+          <button class="modal-close" type="button" data-close="settings-dialog" aria-label="关闭设置">×</button>
+        </header>
+
+        <div class="modal-body">
+          <section class="modal-section">
+            <h3>学习计划</h3>
+            <div class="form-grid">
+              <label class="field">
+                <span>每日新词</span>
+                <input id="setting-new" name="dailyNewWords" type="number" min="1" max="600" step="1" inputmode="numeric" />
+                <small>范围 1–600，默认 20。冲刺模式可设为 600。</small>
+              </label>
+              <label class="field">
+                <span>每日复习上限</span>
+                <input id="setting-review" name="dailyReviewLimit" type="number" min="1" max="2000" step="10" inputmode="numeric" />
+                <small>范围 1–2000，超出上限的到期卡顺延。</small>
+              </label>
+              <label class="field">
+                <span>每日任务上限</span>
+                <input id="setting-task-limit" name="dailyTaskLimit" type="number" min="1" max="2000" step="10" inputmode="numeric" />
+                <small>到期复习优先，再用剩余额度补新词；默认 600 张/天。</small>
+              </label>
+              <label class="field">
+                <span>每完成多少张暂停休息</span>
+                <input id="setting-break-every" name="breakEvery" type="number" min="0" max="2000" step="1" inputmode="numeric" />
+                <small>0 = 不主动暂停；达到间隔且当前范围还有剩余卡片时提示休息。</small>
+              </label>
+              <label class="field field-wide">
+                <span>考试日期 <em>可选</em></span>
+                <input id="setting-exam" name="examDate" type="date" />
+                <small>填写后，每日新词数按“剩余词数 ÷ 剩余天数”调整，单日最多 600。</small>
+              </label>
+            </div>
+            <div class="preset-row" aria-label="快速填入学习计划">
+              <span>快速填入</span>
+              <button class="preset-btn" type="button" data-preset="light">轻量 20 新词</button>
+              <button class="preset-btn" type="button" data-preset="balanced600" title="150 新词 / 600 复习上限 / 600 总任务，约 600 张/天">均衡 600/天</button>
+              <button class="preset-btn preset-btn-primary" type="button" data-preset="sprint600" title="600 新词 / 600 复习上限 / 600 总任务">冲刺 600 词/天</button>
+            </div>
+            <p id="new-target-preview" class="form-note"></p>
+          </section>
+
+          <section class="modal-section" id="ai-service-section">
+            <h3>API 服务 <span class="version-badge">用户自备 Key</span></h3>
+            <p class="modal-copy">
+              这里只管理接口配置和 AI 调用的总开关。具体服务在右侧“探索词源与构词”卡片内按词触发，不会自动请求或批量请求。
+            </p>
+            <div class="form-grid">
+              <label class="field">
+                <span>API 地址</span>
+                <input
+                  id="ai-base-url"
+                  type="url"
+                  inputmode="url"
+                  placeholder="https://api.deepseek.com"
+                  autocomplete="off"
+                  spellcheck="false"
+                />
+                <small>填写服务商基础地址，通常以域名或 /v1 结尾；不要填写 /chat/completions。</small>
+              </label>
+              <label class="field">
+                <span>模型</span>
+                <input id="ai-model" type="text" placeholder="deepseek-flash" autocomplete="off" spellcheck="false" />
+                <small>使用该服务商账号可调用的模型名称。</small>
+              </label>
+              <label class="field field-span-2">
+                <span>API Key</span>
+                <input
+                  id="ai-key"
+                  type="password"
+                  placeholder="输入你自己的 API Key"
+                  autocomplete="new-password"
+                  spellcheck="false"
+                  data-lpignore="true"
+                />
+                <small id="ai-key-status">尚未保存 API Key</small>
+              </label>
+            </div>
+
+            <div class="service-list" aria-label="AI 服务总开关">
+              <label class="service-toggle">
+                <input id="ai-master-enabled" type="checkbox" />
+                <span class="service-switch" aria-hidden="true"></span>
+                <span class="service-copy">
+                  <strong>允许调用 AI 服务 <span class="version-badge">总开关</span></strong>
+                  <small>关闭时右侧词源卡片内所有 AI 按钮都不会发起请求；打开后仍需在词源卡片内点击对应按钮才会调用。</small>
+                </span>
+              </label>
+            </div>
+            <div class="api-service-guide">
+              <p><strong>词源解释</strong>：在右侧“探索词源与构词”卡片内点击“生成词源解释”，按词源链生成本词流变说明。</p>
+              <p><strong>AI 记忆钩子</strong>：同样在右侧词源卡片内按词点击生成，结果按词保存。</p>
+              <p><strong>总结文章生成</strong>：待办，本版本未实现，不会调用 API。</p>
+            </div>
+
+            <div class="api-actions">
+              <button id="btn-clear-ai-key" class="soft-btn" type="button">清除已保存 Key</button>
+            </div>
+            <p class="form-note">
+              API Key 只保存在当前浏览器的本地数据库中（本地数据库未加密），不会进入备份，也不会发送给本软件的开发方。点击右侧词源卡片里的 AI 按钮时才会产生请求：词源解释发送当前单词、词性、释义与上方词源链；记忆钩子发送当前单词、词性与释义。API 调用可能产生费用。
+            </p>
+          </section>
+
+          <section class="modal-section">
+            <h3>数据备份 <span class="version-badge">JSON · v1 · SHA-256</span></h3>
+            <p class="modal-copy">
+              导出包含卡片、评分记录、学习计划、界面卡片偏好、AI 词源解释与记忆钩子缓存及建库时间；API Key 和 API 服务配置不会进入备份，导入时也会保留本机现有配置。导入会先核对版本与校验和，再整体恢复；损坏或被改动的文件不会写入。
+            </p>
+            <div class="backup-actions">
+              <button id="btn-export" class="soft-btn" type="button">导出备份</button>
+              <label class="soft-btn file-btn" for="import-file">导入备份</label>
+              <input id="import-file" type="file" accept="application/json,.json" hidden />
+              <button id="btn-reset" class="danger-link" type="button">重置学习数据</button>
+            </div>
+            <p class="form-note" id="backup-status">备份文件只保存在你选择的位置。</p>
+            <p class="form-note" id="storage-backend-note">正在检测本地持久化方式…</p>
+          </section>
+
+          <section class="modal-section">
+            <h3>关于词库</h3>
+            <p id="settings-dictionary" class="modal-copy"></p>
+          </section>
+        </div>
+
+        <footer class="modal-actions">
+          <button class="ghost-btn" type="button" data-close="settings-dialog">取消</button>
+          <button class="primary-btn" type="submit">保存设置</button>
+        </footer>
+      </form>
+    </dialog>
+
+    <dialog id="info-dialog" class="modal" aria-labelledby="info-title">
+      <header class="modal-head">
+        <div>
+          <p class="eyebrow">ABOUT THE DICTIONARY</p>
+          <h2 id="info-title">词库与来源</h2>
+        </div>
+        <button class="modal-close" type="button" data-close="info-dialog" aria-label="关闭说明">×</button>
+      </header>
+      <div class="modal-body">
+        <section class="modal-section">
+          <h3 id="info-deck-title">统一词库与词表范围</h3>
+          <p class="modal-copy" id="info-deck-copy"></p>
+          <div class="info-points">
+            <p><strong>范围严格：</strong>选择 CET4、CET6、雅思或考研后，所有待学新词与到期复习都只来自该范围的词表成员索引。</p>
+            <p><strong>进度共享：</strong>同一个词同时属于多个词表时只保留一份学习进度，切换范围不会复制词条或记录。</p>
+            <p><strong>展示一致：</strong>所有词使用同一张词卡；词源、例句或现代构词资料不足时如实显示，不使用 AI 套话填充。</p>
+          </div>
+          <p class="form-note">
+            当前是“核心词库 + 外部词表成员索引”：CET4、CET6、雅思、考研四个范围各自由导入词表确定完整词头成员；词条不复制，不属于某个范围的词不会混入该范围。
+          </p>
+        </section>
+
+        <section class="modal-section">
+          <h3>三类信息，分开标注</h3>
+          <div class="source-rules">
+            <div><span class="source-badge" data-source="dict">词典原文</span><p>词源链、英英释义、例句、音标，以及词典明确写出的现代构词拆解。</p></div>
+            <div><span class="source-badge" data-source="manual">人工复核</span><p>仅用于修正主词义选择，释义与例句仍保留原文，不混入词源推断。</p></div>
+            <div><span class="source-badge" data-source="ai">AI 生成</span><p>仅 AI 真正给出的现代构词拆解、词源解释和记忆钩子标注“AI 生成”。核心词中没有可靠现代构词拆解的标注“整体词”；外部词表新增且尚未检查的标注“待补充”。AI 构词不进入历史词源链。</p></div>
+          </div>
+          <p class="form-note" id="info-ai-note"></p>
+        </section>
+
+        <section class="modal-section">
+          <h3>数据出处与许可</h3>
+          <div id="attribution-list" class="attribution-list"></div>
+          <p class="form-note">
+            词典、例句、构词数据与学习记录完全离线。只有你在“数据与设置 → API 服务”中打开总开关，并在右侧词源卡片内点击“生成词源解释”或“生成记忆钩子”时，当前单词及该服务所需的最小信息才会经本机服务转发到你填写的 API 服务商；词源解释另含上方词源链，不点击不会调用。API Key 不进入备份，也不发送给本软件的开发方。
+          </p>
+        </section>
+
+        <section class="modal-section">
+          <h3>调度与边界</h3>
+          <p class="modal-copy" id="info-fsrs"></p>
+          <p class="form-note">
+            每日新词配额稳定在当天开始时的值；已到期复习按逾期时间排序，超过每日上限的部分顺延。间隔为 1 分钟、10 分钟等学习步骤时，可在到期后点击“刷新今日队列”。
+          </p>
+        </section>
+      </div>
+      <footer class="modal-actions">
+        <button class="primary-btn" type="button" data-close="info-dialog">知道了</button>
+      </footer>
+    </dialog>
+
+    <!-- Vendored, pinned libraries: no CDN and no runtime build step. -->
+    <script src="./vendor/sql.js/sql-wasm.js"></script>
+    <script src="./vendor/ts-fsrs/index.umd.js"></script>
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

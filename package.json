@@ -1,0 +1,27 @@
+{
+  "name": "word-origin-prototype",
+  "version": "0.7.0",
+  "private": true,
+  "description": "本地背单词应用：词库成员索引 + 词源与构词 + FSRS-6 + 用户自备 API 词源解释/记忆钩子",
+  "type": "module",
+  "scripts": {
+    "start": "node scripts/serve.mjs",
+    "package:win": "node scripts/build-standalone.mjs",
+    "data:build": "python pipeline/build_dict.py",
+    "test:data": "python pipeline/test_dict.py",
+    "test:unit": "node tests/unit.mjs",
+    "test:e2e": "node tests/e2e.mjs",
+    "test": "npm run test:data && npm run test:unit",
+    "test:all": "npm run test:data && npm run test:unit && npm run test:e2e"
+  },
+  "dependencies": {
+    "sql.js": "1.17.0",
+    "ts-fsrs": "6.0.1"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "^6.2.9",
+    "playwright-core": "1.66.1",
+    "postject": "1.0.0-alpha.6",
+    "rollup": "4.52.5"
+  }
+}
