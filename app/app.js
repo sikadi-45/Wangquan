@@ -2,6 +2,18 @@ import { SqlJsStorage } from "./storage.js";
 import { BackupError } from "./backup.js";
 import { openUserPersistence } from "./persist.js";
 import {
+  CloudSyncError,
+  clearSyncConfig,
+  createSyncSpace,
+  getCloudApiBase,
+  loadSyncConfig,
+  normalizeSyncCode,
+  pullSyncEvents,
+  pushSyncEvents,
+  saveSyncConfig,
+  verifySyncCode,
+} from "./cloud-sync.js";
+import {
   AI_SERVICE_CONFIG_KEY,
   DECKS,
   DEFAULT_AI_CONFIG,
@@ -47,7 +59,9 @@ const ETYMOLOGY_EMPTY_HINT = "当前没有正在学习的词卡。下一张词�
 const AI_SERVICE_INTRO_DESKTOP =
   "这里只管理接口配置和 AI 调用的总开关。具体服务在右侧“探索词源与构词”卡片内按词触发，不会自动请求或批量请求。";
 const AI_SERVICE_INTRO_STATIC =
-  "在线网页版不包含本机 AI 转发服务；接口与 API Key 配置仅在桌面单文件版中生效。";
+  "在线网页版需要先加入同步空间，才能使用云端 AI 转发；请先在“云同步”中创建或加入。";
+const AI_SERVICE_INTRO_CLOUD =
+  "AI 请求由当前同步空间的云端后端转发。API Key 仍只保存在本机浏览器，仅在点击按钮时随请求发送并转发到服务商，不写入云端数据库或备份。";
 
 const state = {
   storage: null,
@@ -72,6 +86,14 @@ const state = {
   aiKeyCleared: false,
   aiRequest: null,
   aiBridgeAvailable: true,
+  syncConfig: null,
+  syncing: false,
+  syncBusy: false,
+  syncAgain: false,
+  syncTimer: null,
+  syncLastError: "",
+  syncNotice: "",
+  settingsFormDirty: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -267,6 +289,7 @@ async function selectDeck(deckId) {
     renderDeckPicker();
     await refreshUI({ advance: true, scrollToCard: false });
     showToast(`已切换到「${currentDeck().label}」`);
+    scheduleCloudSync();
   } catch (error) {
     console.error(error);
     state.deck = previous;
@@ -296,6 +319,7 @@ function fillSettingsForm() {
   $("setting-task-limit").value = state.settings.dailyTaskLimit;
   $("setting-break-every").value = state.settings.breakEvery;
   $("setting-exam").value = state.settings.examDate || "";
+  state.settingsFormDirty = false;
   updateSettingsPreview();
 }
 
@@ -381,6 +405,14 @@ function readAiConfigForm() {
   });
 }
 
+function hasCloudSync() {
+  return Boolean(state.syncConfig?.code);
+}
+
+function hasAiTransport() {
+  return state.aiBridgeAvailable || (hasCloudSync() && Boolean(getCloudApiBase()));
+}
+
 function updateAiKeyStatus() {
   const typedKey = $("ai-key").value.trim();
   let text;
@@ -390,12 +422,12 @@ function updateAiKeyStatus() {
   else text = "尚未保存 API Key。";
   $("ai-key-status").textContent = text;
   $("btn-clear-ai-key").disabled =
-    !state.aiBridgeAvailable || (!typedKey && !state.aiKeyCleared && !state.aiConfig.apiKey);
+    !hasAiTransport() || (!typedKey && !state.aiKeyCleared && !state.aiConfig.apiKey);
 }
 
 function aiReadinessMessage() {
-  if (!state.aiBridgeAvailable) {
-    return "在线网页版没有本机 AI 转发服务；请在桌面单文件版中生成词源解释与记忆钩子。";
+  if (!hasAiTransport()) {
+    return "在线网页版需要先加入同步空间，才能在云端生成词源解释与记忆钩子。";
   }
   if (!state.aiConfig.enabled) {
     return "请先在“数据与设置 → API 服务”中打开“允许调用 AI 服务”总开关。";
@@ -411,20 +443,27 @@ function aiReadinessMessage() {
 
 function applyRuntimeCapabilities() {
   const bridgeAvailable = state.aiBridgeAvailable;
+  const cloudTransport = hasCloudSync() && Boolean(getCloudApiBase());
+  const aiAvailable = bridgeAvailable || cloudTransport;
   const aiSection = $("ai-service-section");
-  $("ai-runtime-note").hidden = bridgeAvailable;
-  $("info-ai-runtime-note").hidden = bridgeAvailable;
-  $("ai-service-intro").textContent = bridgeAvailable ? AI_SERVICE_INTRO_DESKTOP : AI_SERVICE_INTRO_STATIC;
-  aiSection.classList.toggle("is-unavailable", !bridgeAvailable);
+  $("ai-runtime-note").hidden = aiAvailable;
+  $("info-ai-runtime-note").hidden = aiAvailable;
+  $("ai-service-intro").textContent = bridgeAvailable
+    ? AI_SERVICE_INTRO_DESKTOP
+    : cloudTransport
+      ? AI_SERVICE_INTRO_CLOUD
+      : AI_SERVICE_INTRO_STATIC;
+  aiSection.classList.toggle("is-unavailable", !aiAvailable);
   aiSection.querySelectorAll("input, button").forEach((control) => {
-    control.disabled = !bridgeAvailable;
+    control.disabled = !aiAvailable;
   });
-  if (bridgeAvailable) updateAiKeyStatus();
+  if (aiAvailable) updateAiKeyStatus();
 
   const installed =
     window.matchMedia?.("(display-mode: standalone)")?.matches === true || navigator.standalone === true;
   const canInstall = !bridgeAvailable && window.isSecureContext && "serviceWorker" in navigator && !installed;
   $("pwa-install-section").hidden = !canInstall;
+  renderSyncUI();
 }
 
 /* ------------------------------------------------------------
@@ -656,7 +695,7 @@ function renderOriginExplanation(lexeme) {
   const myRequest = request?.key === lexeme.key ? request : null;
   const button = $("btn-generate-origin-explanation");
   button.textContent = explanation ? "重新生成词源解释" : "生成词源解释";
-  button.disabled = Boolean(request) || !state.aiBridgeAvailable;
+  button.disabled = Boolean(request) || !hasAiTransport();
 
   const readiness = aiReadinessMessage();
   let status;
@@ -693,7 +732,7 @@ function renderMemoryHook(lexeme) {
   const button = $("btn-generate-hook");
   button.hidden = false;
   button.textContent = hook ? "重新生成记忆钩子" : "生成记忆钩子";
-  button.disabled = Boolean(request) || !state.aiBridgeAvailable;
+  button.disabled = Boolean(request) || !hasAiTransport();
 
   const readiness = aiReadinessMessage();
   let status;
@@ -790,6 +829,7 @@ async function setSidebarCardVisible(key, visible) {
   applySidebarCardVisibility();
   try {
     await state.storage.setPreference(SIDEBAR_CARDS_KEY, next);
+    scheduleCloudSync();
   } catch (error) {
     console.error(error);
     state.sidebarCards = previous;
@@ -940,6 +980,7 @@ async function submitRating(rating) {
       elapsedMs,
       queueType: snapshot.type,
     });
+    scheduleCloudSync();
   } catch (error) {
     console.error(error);
     state.submitting = false;
@@ -966,12 +1007,22 @@ async function submitRating(rating) {
    ------------------------------------------------------------ */
 
 async function requestAiJson(endpoint, body) {
+  const remote = !state.aiBridgeAvailable;
+  if (remote && !hasAiTransport()) {
+    const error = new Error("请先在“数据与设置 → 云同步”中创建或加入同步空间，再使用云端 AI 转发。");
+    error.status = 403;
+    error.code = "CLOUD_SYNC_REQUIRED";
+    throw error;
+  }
+  const target = remote ? `${getCloudApiBase()}${endpoint}` : endpoint;
   let lastError;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
-      const response = await fetch(endpoint, {
+      const headers = { "Content-Type": "application/json" };
+      if (remote) headers.Authorization = `Bearer ${state.syncConfig.code}`;
+      const response = await fetch(target, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify(body),
       });
       let payload = {};
@@ -990,10 +1041,17 @@ async function requestAiJson(endpoint, body) {
     } catch (error) {
       lastError = error.status
         ? error
-        : Object.assign(new Error("无法连接本机 AI 服务，请确认应用服务仍在运行。"), {
-            status: 0,
-            cause: error,
-          });
+        : Object.assign(
+            new Error(
+              remote
+                ? "无法连接云端 AI 转发服务，请检查网络和同步状态。"
+                : "无法连接本机 AI 服务，请确认应用服务仍在运行。",
+            ),
+            {
+              status: 0,
+              cause: error,
+            },
+          );
       const retryable = lastError.status === 0 || lastError.status === 429 || lastError.status >= 500;
       if (!retryable || attempt === 2) throw lastError;
       await new Promise((resolve) => window.setTimeout(resolve, 1200 * (attempt + 1)));
@@ -1082,6 +1140,7 @@ async function generateCurrentHook() {
       state.current.lexeme = lexeme;
     }
     showToast("记忆钩子已生成并保存");
+    scheduleCloudSync();
   } catch (error) {
     console.error("AI memory hook request failed", error);
     showToast(`生成失败：${error.message || error}`, true);
@@ -1117,6 +1176,7 @@ async function generateCurrentOriginExplanation() {
       state.current.lexeme = lexeme;
     }
     showToast("词源解释已生成并保存");
+    scheduleCloudSync();
   } catch (error) {
     console.error("AI origin explanation request failed", error);
     showToast(`生成失败：${error.message || error}`, true);
@@ -1124,6 +1184,310 @@ async function generateCurrentOriginExplanation() {
     state.aiRequest = null;
     if (state.current) renderEtymology(state.current.lexeme);
   }
+}
+
+/* ------------------------------------------------------------
+   Cloud sync + cloud AI transport
+   ------------------------------------------------------------ */
+
+function formatSyncTimestamp(ms) {
+  const date = new Date(ms);
+  return `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${String(date.getHours()).padStart(2, "0")}:${String(
+    date.getMinutes(),
+  ).padStart(2, "0")}`;
+}
+
+function syncErrorMessage(error) {
+  if (error instanceof CloudSyncError && error.status === 401) {
+    return "同步码无效或已失效，请断开本机后重新配对。";
+  }
+  return error?.message || String(error);
+}
+
+function renderSyncUI() {
+  if (!state.storage) return;
+  const connected = hasCloudSync();
+  const hasApi = Boolean(getCloudApiBase());
+  const busy = state.syncing || state.syncBusy;
+  $("sync-unpaired").hidden = connected;
+  $("sync-paired").hidden = !connected;
+  $("sync-unavailable-note").hidden = hasApi;
+  $("btn-sync-create").disabled = !hasApi || busy;
+  $("sync-code-input").disabled = !hasApi || busy;
+  $("btn-sync-join").disabled = !hasApi || busy;
+  $("btn-sync-now").disabled = !hasApi || busy;
+  $("btn-sync-disconnect").disabled = busy;
+  $("btn-sync-copy").disabled = !connected || busy;
+  if (connected) $("sync-code-display").textContent = state.syncConfig.code;
+
+  const pending = state.storage.countPendingSyncEvents();
+  let status;
+  if (state.syncNotice) status = state.syncNotice;
+  else if (state.syncing) status = "正在与云端同步…";
+  else if (!connected) {
+    status = hasApi
+      ? "创建同步空间后，把同步码输入另一台设备即可配对。"
+      : "云端服务地址尚未配置，暂时不能创建或加入同步空间。";
+  } else if (!hasApi) {
+    status = "云端服务地址尚未配置，无法同步。";
+  } else if (navigator.onLine === false) {
+    status = `当前离线，联网后会自动同步 · 待上传 ${pending} 条`;
+  } else {
+    const last = state.syncConfig.lastSyncedAt
+      ? formatSyncTimestamp(state.syncConfig.lastSyncedAt)
+      : "尚未完成首次同步";
+    status = `同步码已保存在本机 · 上次同步：${last} · 待上传 ${pending} 条`;
+  }
+  $("sync-status").textContent = status;
+  const errorText = state.syncLastError && !state.syncing ? state.syncLastError : "";
+  $("sync-error").textContent = errorText;
+  $("sync-error").hidden = !errorText;
+}
+
+async function refreshAfterCloudSync() {
+  const settingsDialogOpen = Boolean($("settings-dialog")?.open);
+  state.settings = await state.storage.getSettings();
+  await reloadDeck();
+  await reloadSidebarCards();
+  if (!settingsDialogOpen || !state.settingsFormDirty) {
+    fillSettingsForm();
+    if (!settingsDialogOpen) fillAiForm();
+  }
+  applyRuntimeCapabilities();
+  const snapshot = await refreshUI({ advance: false });
+  // Background sync must not interrupt a valid current card. If another
+  // device already reviewed it (or the remote deck changed), move on.
+  if (state.current && snapshot.plan.queue[0]?.key !== state.current.key) {
+    await refreshUI({ advance: true });
+  }
+  if (state.current) renderEtymology(state.current.lexeme);
+  renderSyncUI();
+}
+
+function scheduleCloudSync(delay = 1400) {
+  if (!hasCloudSync() || !getCloudApiBase()) return;
+  if (state.syncTimer) window.clearTimeout(state.syncTimer);
+  state.syncTimer = window.setTimeout(() => {
+    state.syncTimer = null;
+    void syncNow();
+  }, delay);
+}
+
+async function syncNow({ manual = false } = {}) {
+  if (!hasCloudSync() || !getCloudApiBase()) return false;
+  if (state.syncing) {
+    state.syncAgain = true;
+    return false;
+  }
+  if (navigator.onLine === false) {
+    if (manual) showToast("当前没有网络，联网后会自动同步。", true);
+    renderSyncUI();
+    return false;
+  }
+
+  state.syncing = true;
+  state.syncNotice = "";
+  state.syncLastError = "";
+  renderSyncUI();
+  let pushed = 0;
+  const received = { reviewEventsAdded: 0, settingsUpdated: 0, aiCacheUpdated: 0 };
+  try {
+    const apiBase = getCloudApiBase();
+    const code = state.syncConfig.code;
+    for (let batch = 0; batch < 500; batch += 1) {
+      const pending = state.storage.getPendingSyncEvents(200);
+      if (!pending.length) break;
+      await pushSyncEvents(apiBase, code, pending);
+      await state.storage.acknowledgeSyncEvents(pending.map((event) => event.id));
+      pushed += pending.length;
+    }
+
+    let cursor = Number.isInteger(state.syncConfig.lastCursor) ? state.syncConfig.lastCursor : 0;
+    for (let pageIndex = 0; pageIndex < 200; pageIndex += 1) {
+      const page = await pullSyncEvents(apiBase, code, cursor, 200);
+      const events = Array.isArray(page.events) ? page.events : [];
+      if (events.length) {
+        const applied = await state.storage.applyRemoteSyncEvents(events);
+        received.reviewEventsAdded += applied.reviewEventsAdded;
+        received.settingsUpdated += applied.settingsUpdated;
+        received.aiCacheUpdated += applied.aiCacheUpdated;
+      }
+      const nextCursor = Number.isInteger(page.cursor) && page.cursor >= cursor ? page.cursor : cursor;
+      cursor = nextCursor;
+      state.syncConfig = { ...state.syncConfig, lastCursor: cursor };
+      saveSyncConfig(state.syncConfig);
+      if (!page.hasMore || !events.length) break;
+    }
+    state.syncConfig = { ...state.syncConfig, lastCursor: cursor, lastSyncedAt: Date.now() };
+    if (!saveSyncConfig(state.syncConfig)) {
+      throw new Error("无法在本机保存同步状态，请检查浏览器存储空间。");
+    }
+    const remoteChanged =
+      received.reviewEventsAdded > 0 || received.settingsUpdated > 0 || received.aiCacheUpdated > 0;
+    if (remoteChanged) await refreshAfterCloudSync();
+    if (manual) {
+      const parts = [];
+      if (pushed) parts.push(`上传 ${pushed} 条`);
+      if (received.reviewEventsAdded) parts.push(`收到 ${received.reviewEventsAdded} 条复习`);
+      if (received.settingsUpdated) parts.push(`更新 ${received.settingsUpdated} 项设置`);
+      if (received.aiCacheUpdated) parts.push(`更新 ${received.aiCacheUpdated} 条 AI 缓存`);
+      showToast(parts.length ? `同步完成：${parts.join("，")}` : "已是最新状态");
+    }
+    return true;
+  } catch (error) {
+    state.syncLastError = syncErrorMessage(error);
+    if (manual) showToast(`同步失败：${state.syncLastError}`, true);
+    console.warn("云同步失败", state.syncLastError);
+    return false;
+  } finally {
+    state.syncing = false;
+    renderSyncUI();
+    applyRuntimeCapabilities();
+    if (state.current) renderEtymology(state.current.lexeme);
+    if (state.syncAgain) {
+      state.syncAgain = false;
+      scheduleCloudSync(300);
+    }
+  }
+}
+
+async function createCloudSpaceFlow() {
+  if (state.syncBusy || state.syncing) return;
+  const apiBase = getCloudApiBase();
+  if (!apiBase) {
+    showToast("云端服务地址尚未配置。", true);
+    return;
+  }
+  state.syncBusy = true;
+  state.syncLastError = "";
+  state.syncNotice = "正在创建同步空间…";
+  renderSyncUI();
+  try {
+    const space = await createSyncSpace(apiBase);
+    const config = { code: space.code, lastCursor: 0, lastSyncedAt: 0 };
+    if (!saveSyncConfig(config)) throw new Error("浏览器无法保存同步码，请检查存储权限。");
+    state.syncConfig = config;
+    state.storage.setSyncActive(true);
+    await state.storage.prepareFullSync({ includeSettings: true });
+    state.syncNotice = "";
+    const ok = await syncNow({ manual: true });
+    if (ok) showToast("同步空间已创建，把同步码输入另一台设备即可配对。");
+    applyRuntimeCapabilities();
+    if (state.current) renderEtymology(state.current.lexeme);
+  } catch (error) {
+    state.syncLastError = syncErrorMessage(error);
+    showToast(`创建同步空间失败：${state.syncLastError}`, true);
+  } finally {
+    state.syncBusy = false;
+    state.syncNotice = "";
+    renderSyncUI();
+  }
+}
+
+async function joinCloudSpaceFlow() {
+  if (state.syncBusy || state.syncing) return;
+  const apiBase = getCloudApiBase();
+  if (!apiBase) {
+    showToast("云端服务地址尚未配置。", true);
+    return;
+  }
+  const code = normalizeSyncCode($("sync-code-input").value);
+  if (!code) {
+    showToast("同步码格式不正确，请核对后重新输入。", true);
+    $("sync-code-input").focus();
+    return;
+  }
+  state.syncBusy = true;
+  state.syncLastError = "";
+  state.syncNotice = "正在校验同步码…";
+  renderSyncUI();
+  try {
+    await verifySyncCode(apiBase, code);
+    const config = { code, lastCursor: 0, lastSyncedAt: 0 };
+    if (!saveSyncConfig(config)) throw new Error("浏览器无法保存同步码，请检查存储权限。");
+    state.syncConfig = config;
+    state.storage.setSyncActive(true);
+    await state.storage.markLocalSettingsOlderForJoin();
+    await state.storage.prepareFullSync({ includeSettings: false });
+    $("sync-code-input").value = "";
+    state.syncNotice = "";
+    const ok = await syncNow({ manual: true });
+    if (ok) showToast("已加入同步空间。");
+    applyRuntimeCapabilities();
+    if (state.current) renderEtymology(state.current.lexeme);
+  } catch (error) {
+    state.syncLastError = syncErrorMessage(error);
+    showToast(`加入同步空间失败：${state.syncLastError}`, true);
+  } finally {
+    state.syncBusy = false;
+    state.syncNotice = "";
+    renderSyncUI();
+  }
+}
+
+async function disconnectCloudSync() {
+  if (!hasCloudSync() || state.syncing || state.syncBusy) return;
+  const confirmed = window.confirm(
+    "断开本机的云同步？云端数据不会删除，重新输入原同步码可以恢复；本机尚未上传的同步队列会被清除。",
+  );
+  if (!confirmed) return;
+  clearSyncConfig();
+  state.syncConfig = null;
+  state.syncLastError = "";
+  state.syncNotice = "";
+  try {
+    await state.storage.clearSyncOutbox();
+  } catch (error) {
+    console.warn("清除同步队列失败", error);
+  }
+  state.storage.setSyncActive(false);
+  applyRuntimeCapabilities();
+  if (state.current) renderEtymology(state.current.lexeme);
+  renderSyncUI();
+  showToast("已断开本机云同步");
+}
+
+async function copySyncCode() {
+  if (!hasCloudSync()) return;
+  const code = state.syncConfig.code;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(code);
+    } else {
+      const area = document.createElement("textarea");
+      area.value = code;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand("copy");
+      area.remove();
+    }
+    showToast("同步码已复制");
+  } catch {
+    showToast("复制失败，请手动选择同步码。", true);
+  }
+}
+
+async function detachCloudSyncForRestore() {
+  if (!hasCloudSync()) return false;
+  if (state.syncTimer) {
+    window.clearTimeout(state.syncTimer);
+    state.syncTimer = null;
+  }
+  state.syncAgain = false;
+  clearSyncConfig();
+  state.syncConfig = null;
+  state.syncLastError = "";
+  state.syncNotice = "";
+  state.storage.setSyncActive(false);
+  try {
+    await state.storage.clearSyncOutbox();
+  } catch (error) {
+    console.warn("清除同步队列失败", error);
+  }
+  return true;
 }
 
 /* ------------------------------------------------------------
@@ -1379,6 +1743,7 @@ async function submitOnboarding(event) {
       totalCards: saved.dailyTaskLimit,
       breakEvery: saved.breakEvery,
     });
+    scheduleCloudSync();
     state.settings = saved;
     $("onboarding-dialog").close();
     fillSettingsForm();
@@ -1417,6 +1782,7 @@ async function saveSettingsFromForm({ showMessage = true } = {}) {
   fillAiForm();
   if (state.current) renderEtymology(state.current.lexeme);
   await refreshUI({ advance: !state.current });
+  scheduleCloudSync();
   if (showMessage) showToast("设置已保存");
 }
 
@@ -1427,6 +1793,7 @@ function openDialog(id) {
     fillSettingsForm();
     fillAiForm();
     $("backup-status").textContent = "备份文件只保存在你选择的位置。";
+    renderSyncUI();
   }
   if (!dialog.open) dialog.showModal();
 }
@@ -1458,11 +1825,20 @@ async function exportBackup() {
 
 async function importBackupFile(file) {
   if (!file) return;
+  if (state.syncing) {
+    $("backup-status").textContent = "正在同步云端数据，请稍后再导入备份。";
+    showToast("正在同步云端数据，请稍后再导入备份。", true);
+    return;
+  }
+  const syncWarning = hasCloudSync()
+    ? "当前设备已连接云同步；导入会断开本机同步并清除本地同步队列，云端数据不会被删除。"
+    : "";
   const confirmed = window.confirm(
-    "导入备份会覆盖当前浏览器中的卡片、评分记录、设置与界面显示偏好。确认继续吗？",
+    `导入备份会覆盖当前浏览器中的卡片、评分记录、设置与界面显示偏好。${syncWarning}确认继续吗？`,
   );
   if (!confirmed) return;
   try {
+    await detachCloudSyncForRestore();
     const text = await file.text();
     const summary = await state.storage.importData(text);
     state.settings = await state.storage.getSettings();
@@ -1473,6 +1849,8 @@ async function importBackupFile(file) {
     await reloadSidebarCards();
     fillSettingsForm();
     fillAiForm();
+    applyRuntimeCapabilities();
+    renderSyncUI();
     state.current = null;
     state.revealed = false;
     state.submitting = false;
@@ -1488,17 +1866,27 @@ async function importBackupFile(file) {
 }
 
 async function resetLearningData() {
+  if (state.syncing) {
+    showToast("正在同步云端数据，请稍后再重置。", true);
+    return;
+  }
+  const syncWarning = hasCloudSync()
+    ? "当前设备已连接云同步：重置会断开本机同步，云端旧进度不会删除；如果重新输入原同步码，旧进度可能再次出现。"
+    : "";
   const confirmed = window.confirm(
-    "确定要清空全部卡片与评分记录吗？此操作不可撤销，学习计划与界面显示偏好会保留。建议先导出备份。",
+    `确定要清空全部卡片与评分记录吗？此操作不可撤销，学习计划与界面显示偏好会保留。建议先导出备份。${syncWarning}`,
   );
   if (!confirmed) return;
   try {
+    await detachCloudSyncForRestore();
     await state.storage.resetLearningData();
     state.current = null;
     state.revealed = false;
     state.submitting = false;
     closeDialog("settings-dialog");
     await refreshUI({ advance: true, scrollToCard: true });
+    applyRuntimeCapabilities();
+    renderSyncUI();
     showToast("学习数据已重置");
   } catch (error) {
     console.error(error);
@@ -1568,7 +1956,10 @@ function wireEvents() {
   });
 
   ["setting-new", "setting-review", "setting-task-limit", "setting-break-every", "setting-exam"].forEach((id) => {
-    $(id).addEventListener("input", updateSettingsPreview);
+    $(id).addEventListener("input", () => {
+      state.settingsFormDirty = true;
+      updateSettingsPreview();
+    });
   });
   document.querySelectorAll("[data-preset]").forEach((button) => {
     button.addEventListener("click", () => {
@@ -1578,6 +1969,7 @@ function wireEvents() {
       $("setting-review").value = preset.dailyReviewLimit;
       $("setting-task-limit").value = preset.dailyTaskLimit;
       updateSettingsPreview();
+      state.settingsFormDirty = true;
       showToast("已填入预设，点击“保存设置”后生效");
     });
   });
@@ -1628,6 +2020,32 @@ function wireEvents() {
   });
 
   $("btn-reset").addEventListener("click", resetLearningData);
+
+  $("btn-sync-create").addEventListener("click", () => {
+    void createCloudSpaceFlow();
+  });
+  $("btn-sync-join").addEventListener("click", () => {
+    void joinCloudSpaceFlow();
+  });
+  $("sync-code-input").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      void joinCloudSpaceFlow();
+    }
+  });
+  $("btn-sync-now").addEventListener("click", () => {
+    void syncNow({ manual: true });
+  });
+  $("btn-sync-disconnect").addEventListener("click", () => {
+    void disconnectCloudSync();
+  });
+  $("btn-sync-copy").addEventListener("click", () => {
+    void copySyncCode();
+  });
+  window.addEventListener("online", () => scheduleCloudSync(100));
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) scheduleCloudSync(250);
+  });
 
   document.addEventListener("keydown", (event) => {
     if (document.querySelector("dialog[open]")) return;
@@ -1724,6 +2142,8 @@ async function boot() {
     state.storage = storage;
     state.dictInfo = storage.getDictionaryInfo();
     state.settings = await storage.getSettings();
+    state.syncConfig = loadSyncConfig();
+    storage.setSyncActive(hasCloudSync());
     state.aiConfig = normalizeAiConfig(
       await storage.getPreference(AI_SERVICE_CONFIG_KEY, DEFAULT_AI_CONFIG),
     );
@@ -1744,6 +2164,7 @@ async function boot() {
     window.scrollTo(0, 0);
     requestAnimationFrame(() => window.scrollTo(0, 0));
     await maybeShowOnboarding();
+    if (hasCloudSync()) scheduleCloudSync(600);
   } catch (error) {
     console.error(error);
     $("loading-view").hidden = true;

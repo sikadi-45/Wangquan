@@ -13,6 +13,14 @@ import { IDBFactory } from "fake-indexeddb";
 import { SqlJsStorage } from "../app/storage.js";
 import { BackupError, buildBackupPayload, canonicalJson, verifyBackupPayload } from "../app/backup.js";
 import {
+  CloudSyncError,
+  cloudRequest,
+  createSyncSpace,
+  normalizeSyncCode,
+  pullSyncEvents,
+  pushSyncEvents,
+} from "../app/cloud-sync.js";
+import {
   LEGACY_STORAGE_KEY,
   base64ToBytes,
   bytesToBase64,
@@ -1049,7 +1057,8 @@ await test("legacy user database migrates away the retired experiment log column
   checkDb.close();
   assert.equal(columns.includes("experiment_group"), false);
   assert.equal(columns.includes("queue_type"), true);
-  assert.equal(schemaVersion, "2");
+  assert.equal(schemaVersion, "3");
+  assert.equal(columns.includes("event_id"), true);
   assert.equal((await migrated.storage.getTodayLogs(now)).length, 1);
   assert.equal("experimentGroup" in (await migrated.storage.getTodayLogs(now))[0], false);
   await migrated.storage.saveReview({
@@ -1063,6 +1072,205 @@ await test("legacy user database migrates away the retired experiment log column
   assert.deepEqual(exported.data.reviewLogs.map((log) => log.id), [1, 2]);
   migrated.storage.close();
   memory.storage.close();
+});
+
+await test("cloud sync: outbox, deterministic review replay, and LWW settings/cache", async () => {
+  const deviceA = await makeStorage();
+  const deviceB = await makeStorage();
+  const key = "consider:v:1";
+  const base = fixedNow();
+  const t1 = base;
+  const t2 = t1 + 10 * 60000;
+  const t3 = t2 + 10 * 60000;
+  const t4 = t3 + 10 * 60000;
+  const rowsFromBytes = (bytes, sql, params = []) => {
+    const db = new SQL.Database(bytes);
+    try {
+      const statement = db.prepare(sql);
+      try {
+        if (params.length) statement.bind(params);
+        const rows = [];
+        while (statement.step()) rows.push(statement.getAsObject());
+        return rows;
+      } finally {
+        statement.free();
+      }
+    } finally {
+      db.close();
+    }
+  };
+
+  await deviceA.storage.setSettings({
+    dailyNewWords: 25,
+    dailyReviewLimit: 140,
+    dailyTaskLimit: 600,
+    breakEvery: 30,
+    examDate: "2027-01-15",
+  });
+  await deviceA.storage.setPreference("selectedDeck", "cet4");
+  await deviceA.storage.setPreference("sidebarCards", { deckSelector: false, etymology: true });
+  const localAiConfig = {
+    apiKey: "not-a-real-key",
+    baseUrl: "https://api.deepseek.com",
+    model: "unit-model",
+    enabled: true,
+  };
+  await deviceA.storage.setPreference(AI_SERVICE_CONFIG_KEY, localAiConfig);
+  await deviceA.storage.saveReview({ lexemeKey: key, rating: 3, now: t1, elapsedMs: 120, queueType: "new" });
+  await deviceA.storage.saveReview({ lexemeKey: key, rating: 4, now: t2, elapsedMs: 180, queueType: "review" });
+  await deviceA.storage.saveMemoryHook(key, "测试记忆钩子", { model: "unit-model", now: t2 });
+  await deviceA.storage.saveOriginExplanation(key, "测试词源解释", { model: "unit-model", now: t2 });
+
+  const counts = await deviceA.storage.prepareFullSync({ includeSettings: true });
+  assert.deepEqual(counts, { reviews: 2, settings: 7, aiCache: 2 });
+  let eventsA = deviceA.storage.getPendingSyncEvents(500);
+  assert.equal(eventsA.length, 11);
+  assert.equal(eventsA.filter((event) => event.kind === "review").length, 2);
+  assert.equal(eventsA.filter((event) => event.kind === "setting").length, 7);
+  assert.equal(eventsA.filter((event) => event.kind === "ai_cache").length, 2);
+  assert.equal(JSON.stringify(eventsA).includes("not-a-real-key"), false);
+  assert.equal(eventsA.some((event) => event.data?.key === AI_SERVICE_CONFIG_KEY), false);
+
+  const initialEvents = eventsA.map((event) => structuredClone(event));
+  await deviceA.storage.acknowledgeSyncEvents(eventsA.map((event) => event.id));
+  assert.equal(deviceA.storage.countPendingSyncEvents(), 0);
+
+  await deviceB.storage.applyRemoteSyncEvents(initialEvents);
+  assert.equal(deviceB.storage.countPendingSyncEvents(), 0);
+  assert.deepEqual((await deviceB.storage.getCard(key)).card, (await deviceA.storage.getCard(key)).card);
+  assert.deepEqual(await deviceB.storage.getSettings(), await deviceA.storage.getSettings());
+  assert.equal(await deviceB.storage.getPreference("selectedDeck", null), "cet4");
+  assert.deepEqual(await deviceB.storage.getPreference("sidebarCards", null), {
+    deckSelector: false,
+    etymology: true,
+  });
+  assert.equal(await deviceB.storage.getPreference(AI_SERVICE_CONFIG_KEY, "missing"), "missing");
+  const cacheKeysB = rowsFromBytes(deviceB.getPersisted(), "SELECT key FROM ai_cache ORDER BY key").map(
+    (row) => row.key,
+  );
+  assert.deepEqual(cacheKeysB, [`memory-hook:${key}`, `origin-explanation:${key}`].sort());
+
+  deviceA.storage.setSyncActive(true);
+  deviceB.storage.setSyncActive(true);
+  await deviceA.storage.saveReview({ lexemeKey: key, rating: 2, now: t3, elapsedMs: 90, queueType: "review" });
+  await deviceB.storage.saveReview({ lexemeKey: key, rating: 4, now: t4, elapsedMs: 75, queueType: "review" });
+  eventsA = deviceA.storage.getPendingSyncEvents();
+  const eventsB = deviceB.storage.getPendingSyncEvents();
+  assert.equal(eventsA.length, 1);
+  assert.equal(eventsB.length, 1);
+  assert.equal(eventsA[0].kind, "review");
+  assert.equal(eventsB[0].kind, "review");
+
+  const crossA = await deviceA.storage.applyRemoteSyncEvents([structuredClone(eventsB[0])]);
+  const crossB = await deviceB.storage.applyRemoteSyncEvents([structuredClone(eventsA[0])]);
+  assert.equal(crossA.reviewEventsAdded, 1);
+  assert.equal(crossB.reviewEventsAdded, 1);
+  assert.equal(deviceA.storage.countPendingSyncEvents(), 1);
+  assert.equal(deviceB.storage.countPendingSyncEvents(), 1);
+  const cardA = await deviceA.storage.getCard(key);
+  const cardB = await deviceB.storage.getCard(key);
+  assert.deepEqual(cardB.card, cardA.card);
+
+  let expected = await scheduler.newCard({ now: new Date(t1) });
+  expected.cardId = key;
+  for (const [ts, rating] of [
+    [t1, 3],
+    [t2, 4],
+    [t3, 2],
+    [t4, 4],
+  ]) {
+    expected = (await scheduler.review({ card: expected, grade: rating, now: new Date(ts) })).card;
+  }
+  assert.deepEqual(cardA.card, JSON.parse(JSON.stringify(expected)));
+  assert.equal(cardA.updatedAt, t4);
+  const logsA = rowsFromBytes(deviceA.getPersisted(), "SELECT * FROM review_log ORDER BY ts");
+  const logsB = rowsFromBytes(deviceB.getPersisted(), "SELECT * FROM review_log ORDER BY ts");
+  assert.deepEqual(logsA.map((row) => row.event_id), logsB.map((row) => row.event_id));
+  assert.equal(logsA.every((row) => row.state_before && row.state_after), true);
+  assert.equal(new Set(logsA.map((row) => row.event_id)).size, 4);
+  const repeated = await deviceA.storage.applyRemoteSyncEvents([structuredClone(eventsB[0])]);
+  assert.equal(repeated.reviewEventsAdded, 0);
+
+  const future = Date.now() + 600000;
+  const futureSetting = await deviceA.storage.applyRemoteSyncEvents([
+    {
+      id: "setting_future_1",
+      kind: "setting",
+      clientTs: future,
+      data: { key: "selectedDeck", value: JSON.stringify("ielts"), updatedAt: future },
+    },
+  ]);
+  assert.equal(futureSetting.settingsUpdated, 1);
+  assert.equal(await deviceA.storage.getPreference("selectedDeck", null), "ielts");
+  const staleSetting = await deviceA.storage.applyRemoteSyncEvents([
+    {
+      id: "setting_stale_1",
+      kind: "setting",
+      clientTs: future - 1000,
+      data: { key: "selectedDeck", value: JSON.stringify("kaoyan"), updatedAt: future - 1000 },
+    },
+  ]);
+  assert.equal(staleSetting.settingsUpdated, 0);
+  assert.equal(await deviceA.storage.getPreference("selectedDeck", null), "ielts");
+
+  const futureCache = await deviceA.storage.applyRemoteSyncEvents([
+    {
+      id: "cache_future_1",
+      kind: "ai_cache",
+      clientTs: future,
+      data: {
+        key: `origin-explanation:${key}`,
+        value: JSON.stringify({ explanation: "云端较新的缓存", model: "test", generated_at: "future" }),
+        ts: future,
+      },
+    },
+  ]);
+  assert.equal(futureCache.aiCacheUpdated, 1);
+  const staleCache = await deviceA.storage.applyRemoteSyncEvents([
+    {
+      id: "cache_stale_1",
+      kind: "ai_cache",
+      clientTs: future - 1000,
+      data: {
+        key: `origin-explanation:${key}`,
+        value: JSON.stringify({ explanation: "过期的旧缓存", model: "test", generated_at: "old" }),
+        ts: future - 1000,
+      },
+    },
+  ]);
+  assert.equal(staleCache.aiCacheUpdated, 0);
+  const cacheRow = rowsFromBytes(deviceA.getPersisted(), "SELECT value, ts FROM ai_cache WHERE key = ?", [
+    `origin-explanation:${key}`,
+  ])[0];
+  assert.equal(JSON.parse(cacheRow.value).explanation, "云端较新的缓存");
+  assert.equal(cacheRow.ts, future);
+
+  const blocked = await deviceA.storage.applyRemoteSyncEvents([
+    {
+      id: "setting_ai_1",
+      kind: "setting",
+      clientTs: future + 1000,
+      data: {
+        key: AI_SERVICE_CONFIG_KEY,
+        value: JSON.stringify({ apiKey: "must-not-arrive" }),
+        updatedAt: future + 1000,
+      },
+    },
+    {
+      id: "setting_sync_1",
+      kind: "setting",
+      clientTs: future + 1000,
+      data: { key: "syncCode", value: "WQ-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA", updatedAt: future + 1000 },
+    },
+  ]);
+  assert.equal(blocked.settingsUpdated, 0);
+  assert.deepEqual(await deviceA.storage.getPreference(AI_SERVICE_CONFIG_KEY, null), localAiConfig);
+  assert.equal(await deviceA.storage.getPreference("syncCode", null), null);
+  assert.equal(deviceA.storage.countPendingSyncEvents(), 1);
+  assert.equal(deviceB.storage.countPendingSyncEvents(), 1);
+
+  deviceA.storage.close();
+  deviceB.storage.close();
 });
 
 await test("600 tasks/day: 600 new cards, total task cap, and next-day due priority", async () => {
@@ -1286,6 +1494,86 @@ await test("buildBackupPayload verifies and detects reordered keys consistently"
   });
   assert.equal(first.checksum, second.checksum);
   assert.equal(await verifyBackupPayload(second), true);
+});
+
+await test("cloud API client: sync code format, auth headers, and server error mapping", async () => {
+  const code = "WQ-ABCD-EFGH-JKLM-NPQR-STUV-WXYZ";
+  assert.equal(normalizeSyncCode(" wq abcd-efgh jklm npqr stuv wxyz "), code);
+  assert.equal(normalizeSyncCode("WQ-ABCD-EFGH-JKLM-NPQR-STUV-WXYI"), "");
+  assert.equal(normalizeSyncCode("WQ-0000-0000-0000-0000-0000-0000"), "");
+  assert.equal(normalizeSyncCode("not-a-code"), "");
+
+  const mockJson = (status, body) => ({
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => body,
+  });
+  const apiBase = "https://cloud.example";
+
+  let call = null;
+  const pulled = await pullSyncEvents(apiBase, code, 12, 50, async (url, init) => {
+    call = { url, init };
+    return mockJson(200, { events: [], cursor: 12, hasMore: false });
+  });
+  assert.deepEqual(pulled, { events: [], cursor: 12, hasMore: false });
+  assert.equal(call.url, `${apiBase}/api/sync/events?after=12&limit=50`);
+  assert.equal(call.init.method, "GET");
+  assert.equal(call.init.headers.Authorization, `Bearer ${code}`);
+
+  const outgoing = [
+    {
+      id: "evt_1234567890abcdef",
+      kind: "review",
+      clientTs: 1000,
+      data: { rating: 3 },
+    },
+  ];
+  const pushed = await pushSyncEvents(apiBase, code, outgoing, async (url, init) => {
+    call = { url, init };
+    return mockJson(200, { accepted: 1, duplicates: 0 });
+  });
+  assert.equal(pushed.accepted, 1);
+  assert.equal(call.url, `${apiBase}/api/sync/events`);
+  assert.equal(call.init.method, "POST");
+  assert.equal(call.init.headers.Authorization, `Bearer ${code}`);
+  assert.deepEqual(JSON.parse(call.init.body), { events: outgoing });
+
+  const created = await createSyncSpace(apiBase, async (url, init) => {
+    call = { url, init };
+    return mockJson(201, { code });
+  });
+  assert.equal(created.code, code);
+  assert.equal(call.url, `${apiBase}/api/sync/spaces`);
+  assert.equal(call.init.headers.Authorization, undefined);
+
+  await assert.rejects(
+    () =>
+      cloudRequest("/api/sync/events", {
+        apiBase,
+        code,
+        fetchImpl: async () => mockJson(401, { error: { code: "UNAUTHORIZED", message: "同步码无效。" } }),
+      }),
+    (error) =>
+      error instanceof CloudSyncError &&
+      error.status === 401 &&
+      error.code === "UNAUTHORIZED" &&
+      error.message === "同步码无效。",
+  );
+  await assert.rejects(
+    () =>
+      cloudRequest("/api/sync/events", {
+        apiBase,
+        code,
+        fetchImpl: async () => {
+          throw new TypeError("offline");
+        },
+      }),
+    (error) => error instanceof CloudSyncError && error.code === "CLOUD_UNREACHABLE",
+  );
+  await assert.rejects(
+    () => cloudRequest("/api/health", { apiBase: "", fetchImpl: async () => mockJson(200, {}) }),
+    (error) => error instanceof CloudSyncError && error.code === "CLOUD_NOT_CONFIGURED",
+  );
 });
 
 await test("AI service: endpoint resolution, payload sanitization, and user-facing errors", async () => {

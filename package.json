@@ -7,12 +7,15 @@
   "scripts": {
     "start": "node scripts/serve.mjs",
     "package:win": "node scripts/build-standalone.mjs",
+    "cloud:dev": "wrangler dev --config cloudflare/wrangler.toml",
+    "cloud:deploy": "wrangler deploy --config cloudflare/wrangler.toml",
     "data:build": "python pipeline/build_dict.py",
     "test:data": "python pipeline/test_dict.py",
     "test:unit": "node tests/unit.mjs",
+    "test:cloud": "node cloudflare/test/worker.test.mjs",
     "test:e2e": "node tests/e2e.mjs",
-    "test": "npm run test:data && npm run test:unit",
-    "test:all": "npm run test:data && npm run test:unit && npm run test:e2e"
+    "test": "npm run test:data && npm run test:unit && npm run test:cloud",
+    "test:all": "npm run test:data && npm run test:unit && npm run test:cloud && npm run test:e2e"
   },
   "dependencies": {
     "sql.js": "1.17.0",
@@ -22,6 +25,7 @@
     "fake-indexeddb": "^6.2.9",
     "playwright-core": "1.66.1",
     "postject": "1.0.0-alpha.6",
-    "rollup": "4.52.5"
+    "rollup": "4.52.5",
+    "wrangler": "4.177.0"
   }
 }

@@ -1,0 +1,12 @@
+name = "wangquan-cloud"
+main = "src/worker.mjs"
+compatibility_date = "2026-12-27"
+workers_dev = true
+
+[vars]
+AI_ALLOWED_HOSTS = "api.deepseek.com,api.openai.com"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "wangquan-cloud"
+database_id = "bac1c93e-8921-4652-8f8d-aa514882b900"

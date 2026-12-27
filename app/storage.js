@@ -14,7 +14,7 @@ import {
   normalizeSettings,
 } from "./domain.js";
 
-export const USER_SCHEMA_VERSION = 2;
+export const USER_SCHEMA_VERSION = 3;
 export const MEMORY_HOOK_CACHE_PREFIX = "memory-hook:";
 export const ORIGIN_EXPLANATION_CACHE_PREFIX = "origin-explanation:";
 
@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS review_log (
   state_after     TEXT NOT NULL,
   param_version   TEXT NOT NULL,
   elapsed_ms      INTEGER,
-  queue_type      TEXT
+  queue_type      TEXT,
+  event_id        TEXT
 );
 CREATE TABLE IF NOT EXISTS user_lexeme (
   key           TEXT PRIMARY KEY,
@@ -52,11 +53,19 @@ CREATE TABLE IF NOT EXISTS ai_cache (
 );
 CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,
-  value TEXT NOT NULL
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS meta (
   key   TEXT PRIMARY KEY,
   value TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sync_outbox (
+  event_id   TEXT PRIMARY KEY,
+  kind       TEXT NOT NULL,
+  data_json  TEXT NOT NULL,
+  client_ts  INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_review_log_ts ON review_log(ts);
 CREATE INDEX IF NOT EXISTS idx_review_log_lexeme ON review_log(lexeme_key, ts);
@@ -81,6 +90,84 @@ function asOne(db, sql, params = []) {
 
 function placeholders(count) {
   return Array.from({ length: count }, () => "?").join(",");
+}
+
+function newSyncEventId() {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return `evt_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+}
+
+function normalizeRemoteSyncEvent(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const id = String(raw.id ?? "");
+  if (!/^[A-Za-z0-9_-]{8,80}$/.test(id)) return null;
+  const kind = String(raw.kind ?? "");
+  const data = raw.data;
+  if (!data || typeof data !== "object" || Array.isArray(data)) return null;
+  if (kind === "review") {
+    const lexemeKey = typeof data.lexemeKey === "string" ? data.lexemeKey : "";
+    const ts = Number(data.ts);
+    const rating = Number(data.rating);
+    const elapsedMs = Number(data.elapsedMs);
+    const queueType = typeof data.queueType === "string" ? data.queueType : "";
+    const paramVersion = typeof data.paramVersion === "string" ? data.paramVersion : "";
+    if (
+      !lexemeKey ||
+      lexemeKey.length > 120 ||
+      !Number.isInteger(ts) ||
+      ts <= 0 ||
+      ![1, 2, 3, 4].includes(rating) ||
+      !Number.isInteger(elapsedMs) ||
+      elapsedMs < 0 ||
+      elapsedMs > 86400000 ||
+      !queueType ||
+      queueType.length > 30 ||
+      !paramVersion ||
+      paramVersion.length > 100
+    ) {
+      return null;
+    }
+    return {
+      id,
+      kind,
+      clientTs: Number(raw.clientTs) || ts,
+      data: { lexemeKey, ts, rating, elapsedMs, queueType, paramVersion },
+    };
+  }
+  if (kind === "setting") {
+    const key = typeof data.key === "string" ? data.key : "";
+    const value = typeof data.value === "string" ? data.value : "";
+    const updatedAt = Number(data.updatedAt);
+    if (
+      !key ||
+      key.length > 80 ||
+      key === AI_SERVICE_CONFIG_KEY ||
+      /^(?:api.?key|sync)/i.test(key) ||
+      value.length > 10000 ||
+      !Number.isInteger(updatedAt) ||
+      updatedAt < 0
+    ) {
+      return null;
+    }
+    return { id, kind, clientTs: Number(raw.clientTs) || updatedAt, data: { key, value, updatedAt } };
+  }
+  if (kind === "ai_cache") {
+    const key = typeof data.key === "string" ? data.key : "";
+    const value = typeof data.value === "string" ? data.value : "";
+    const ts = Number(data.ts);
+    if (
+      !(key.startsWith(MEMORY_HOOK_CACHE_PREFIX) || key.startsWith(ORIGIN_EXPLANATION_CACHE_PREFIX)) ||
+      key.length > 200 ||
+      value.length > 8000 ||
+      !Number.isInteger(ts) ||
+      ts < 0
+    ) {
+      return null;
+    }
+    return { id, kind, clientTs: Number(raw.clientTs) || ts, data: { key, value, ts } };
+  }
+  return null;
 }
 
 function parseJson(text, fallback = null) {
@@ -124,6 +211,7 @@ export class SqlJsStorage {
     this._deckKeyCache = new Map();
     this._deckCountCache = new Map();
     this._mutationQueue = Promise.resolve();
+    this._syncActive = false;
     this._assertDictionary();
   }
 
@@ -183,6 +271,26 @@ export class SqlJsStorage {
         throw error;
       }
     }
+    const currentLogColumns = asRows(this.userDb, "PRAGMA table_info(review_log)").map((row) => row.name);
+    if (!currentLogColumns.includes("event_id")) {
+      this.userDb.run("ALTER TABLE review_log ADD COLUMN event_id TEXT");
+      needsPersist = true;
+    }
+    const missingEventIds = Number(
+      asOne(this.userDb, "SELECT count(*) AS count FROM review_log WHERE event_id IS NULL OR event_id = ''").count || 0,
+    );
+    if (missingEventIds > 0) {
+      this.userDb.run(
+        "UPDATE review_log SET event_id = 'evt_' || lower(hex(randomblob(16))) WHERE event_id IS NULL OR event_id = ''",
+      );
+      needsPersist = true;
+    }
+    this.userDb.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_review_log_event ON review_log(event_id)");
+    const settingColumns = asRows(this.userDb, "PRAGMA table_info(settings)").map((row) => row.name);
+    if (!settingColumns.includes("updated_at")) {
+      this.userDb.run("ALTER TABLE settings ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0");
+      needsPersist = true;
+    }
     let createdAtRow = asOne(this.userDb, "SELECT value FROM meta WHERE key='created_at'");
     if (!createdAtRow) {
       this.userDb.run("INSERT INTO meta (key, value) VALUES ('created_at', ?)", [new Date().toISOString()]);
@@ -213,7 +321,7 @@ export class SqlJsStorage {
     const run = this._mutationQueue.then(async () => {
       this.userDb.run("BEGIN IMMEDIATE");
       try {
-        const result = work();
+        const result = await work();
         this.userDb.run("COMMIT");
         await this._persist();
         return result;
@@ -228,6 +336,14 @@ export class SqlJsStorage {
     });
     this._mutationQueue = run.catch(() => {});
     return run;
+  }
+
+  _enqueueSyncEvent(eventId, kind, data, clientTs = Date.now()) {
+    this.userDb.run(
+      `INSERT OR IGNORE INTO sync_outbox (event_id, kind, data_json, client_ts, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      [eventId, kind, JSON.stringify(data), Number(clientTs) || 0, Date.now()],
+    );
   }
 
   getDictionaryInfo() {
@@ -540,12 +656,22 @@ export class SqlJsStorage {
 
   async setSettings(settings) {
     const normalized = normalizeSettings(settings);
+    const now = Date.now();
     await this._transaction(() => {
       for (const [key, value] of Object.entries(normalized)) {
         this.userDb.run(
-          "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-          [key, String(value)],
+          `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+          [key, String(value), now],
         );
+        if (this._syncActive) {
+          this._enqueueSyncEvent(
+            newSyncEventId(),
+            "setting",
+            { key, value: String(value), updatedAt: now },
+            now,
+          );
+        }
       }
     });
     return normalized;
@@ -563,11 +689,21 @@ export class SqlJsStorage {
 
   async setPreference(key, value) {
     const serialized = JSON.stringify(value);
+    const now = Date.now();
     await this._transaction(() => {
       this.userDb.run(
-        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-        [key, serialized],
+        `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        [key, serialized, now],
       );
+      if (this._syncActive && key !== AI_SERVICE_CONFIG_KEY) {
+        this._enqueueSyncEvent(
+          newSyncEventId(),
+          "setting",
+          { key, value: serialized, updatedAt: now },
+          now,
+        );
+      }
     });
     return value;
   }
@@ -585,12 +721,22 @@ export class SqlJsStorage {
       model: String(model || "").slice(0, 100),
       generated_at: new Date(now).toISOString(),
     };
+    const cacheKey = `${MEMORY_HOOK_CACHE_PREFIX}${lexemeKey}`;
+    const serialized = JSON.stringify(payload);
     await this._transaction(() => {
       this.userDb.run(
         `INSERT INTO ai_cache (key, value, ts) VALUES (?, ?, ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, ts = excluded.ts`,
-        [`${MEMORY_HOOK_CACHE_PREFIX}${lexemeKey}`, JSON.stringify(payload), now],
+        [cacheKey, serialized, now],
       );
+      if (this._syncActive) {
+        this._enqueueSyncEvent(
+          newSyncEventId(),
+          "ai_cache",
+          { key: cacheKey, value: serialized, ts: now },
+          now,
+        );
+      }
     });
     return { lexemeKey, memoryHook: text, model: payload.model, generatedAt: payload.generated_at };
   }
@@ -608,12 +754,22 @@ export class SqlJsStorage {
       model: String(model || "").slice(0, 100),
       generated_at: new Date(now).toISOString(),
     };
+    const cacheKey = `${ORIGIN_EXPLANATION_CACHE_PREFIX}${lexemeKey}`;
+    const serialized = JSON.stringify(payload);
     await this._transaction(() => {
       this.userDb.run(
         `INSERT INTO ai_cache (key, value, ts) VALUES (?, ?, ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value, ts = excluded.ts`,
-        [`${ORIGIN_EXPLANATION_CACHE_PREFIX}${lexemeKey}`, JSON.stringify(payload), now],
+        [cacheKey, serialized, now],
       );
+      if (this._syncActive) {
+        this._enqueueSyncEvent(
+          newSyncEventId(),
+          "ai_cache",
+          { key: cacheKey, value: serialized, ts: now },
+          now,
+        );
+      }
     });
     return {
       lexemeKey,
@@ -802,12 +958,17 @@ export class SqlJsStorage {
     const beforeCard = existing
       ? reviveFsrsCard(existing.card)
       : await this.scheduler.newCard({ now: new Date(now) });
+    // A stable card id keeps independently replayed FSRS state canonical across
+    // devices; scheduling itself is keyed by lexeme_key, not this UUID.
+    beforeCard.cardId = lexemeKey;
     const result = await this.scheduler.review({ card: beforeCard, grade: Number(rating), now: new Date(now) });
     const afterCard = result.card;
     const firstLearnedAt = existing?.firstLearnedAt ?? now;
     const stateBefore = JSON.stringify(beforeCard);
     const stateAfter = JSON.stringify(afterCard);
     const elapsed = Math.max(0, Math.round(Number(elapsedMs) || 0));
+    const eventId = newSyncEventId();
+    const normalizedQueueType = String(queueType || "new").slice(0, 30);
 
     const logId = await this._transaction(() => {
       this.userDb.run(
@@ -822,10 +983,25 @@ export class SqlJsStorage {
       );
       this.userDb.run(
         `INSERT INTO review_log
-           (lexeme_key, ts, rating, state_before, state_after, param_version, elapsed_ms, queue_type)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [lexemeKey, now, Number(rating), stateBefore, stateAfter, PARAM_VERSION, elapsed, queueType],
+           (event_id, lexeme_key, ts, rating, state_before, state_after, param_version, elapsed_ms, queue_type)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [eventId, lexemeKey, now, Number(rating), stateBefore, stateAfter, PARAM_VERSION, elapsed, normalizedQueueType],
       );
+      if (this._syncActive) {
+        this._enqueueSyncEvent(
+          eventId,
+          "review",
+          {
+            lexemeKey,
+            ts: now,
+            rating: Number(rating),
+            elapsedMs: Math.min(86400000, elapsed),
+            queueType: normalizedQueueType,
+            paramVersion: PARAM_VERSION,
+          },
+          now,
+        );
+      }
       return Number(asOne(this.userDb, "SELECT last_insert_rowid() AS id").id);
     });
     return {
@@ -833,7 +1009,320 @@ export class SqlJsStorage {
       beforeCard: JSON.parse(stateBefore),
       revlog: result.revlog,
       reviewLogId: logId,
+      syncEventId: eventId,
     };
+  }
+
+  setSyncActive(active) {
+    this._syncActive = Boolean(active);
+  }
+
+  async clearSyncOutbox() {
+    await this._transaction(() => {
+      this.userDb.run("DELETE FROM sync_outbox");
+    });
+  }
+
+  /**
+   * Joining an existing space adopts its settings: older local timestamps let
+   * the remote LWW setting events win without touching the local AI config.
+   */
+  async markLocalSettingsOlderForJoin() {
+    await this._transaction(() => {
+      this.userDb.run("UPDATE settings SET updated_at = 0 WHERE key <> ?", [AI_SERVICE_CONFIG_KEY]);
+    });
+  }
+
+  countPendingSyncEvents() {
+    const row = asOne(this.userDb, "SELECT count(*) AS count FROM sync_outbox");
+    return Number(row?.count || 0);
+  }
+
+  getPendingSyncEvents(limit = 200) {
+    const safeLimit = Math.min(500, Math.max(1, Number(limit) || 200));
+    const rows = asRows(
+      this.userDb,
+      `SELECT event_id, kind, data_json, client_ts
+       FROM sync_outbox ORDER BY created_at, event_id LIMIT ?`,
+      [safeLimit],
+    );
+    const events = [];
+    for (const row of rows) {
+      const data = parseJson(row.data_json, null);
+      if (!data || typeof data !== "object" || Array.isArray(data)) continue;
+      events.push({
+        id: row.event_id,
+        kind: row.kind,
+        data,
+        clientTs: Number(row.client_ts) || 0,
+      });
+    }
+    return events;
+  }
+
+  async acknowledgeSyncEvents(eventIds) {
+    const ids = [...new Set((Array.isArray(eventIds) ? eventIds : []).map((id) => String(id)))];
+    if (!ids.length) return 0;
+    await this._transaction(() => {
+      for (let index = 0; index < ids.length; index += 100) {
+        const chunk = ids.slice(index, index + 100);
+        this.userDb.run(
+          `DELETE FROM sync_outbox WHERE event_id IN (${placeholders(chunk.length)})`,
+          chunk,
+        );
+      }
+    });
+    return ids.length;
+  }
+
+  /**
+   * Queue a complete local snapshot for a newly paired sync space. Used only
+   * when creating/joining a space; later changes append to the outbox.
+   */
+  async prepareFullSync({ includeSettings = true } = {}) {
+    const counts = { reviews: 0, settings: 0, aiCache: 0 };
+    await this._transaction(() => {
+      this.userDb.run("DELETE FROM sync_outbox");
+      const logs = asRows(
+        this.userDb,
+        `SELECT id, event_id, lexeme_key, ts, rating, elapsed_ms, queue_type, param_version
+         FROM review_log ORDER BY ts, event_id`,
+      );
+      for (const row of logs) {
+        let eventId = row.event_id;
+        if (!eventId) {
+          eventId = newSyncEventId();
+          this.userDb.run("UPDATE review_log SET event_id = ? WHERE id = ?", [eventId, row.id]);
+        }
+        this._enqueueSyncEvent(
+          eventId,
+          "review",
+          {
+            lexemeKey: row.lexeme_key,
+            ts: Number(row.ts),
+            rating: Number(row.rating),
+            elapsedMs: Math.min(86400000, Math.max(0, Math.round(Number(row.elapsed_ms) || 0))),
+            queueType: String(row.queue_type || "new").slice(0, 30),
+            paramVersion: String(row.param_version || PARAM_VERSION).slice(0, 100),
+          },
+          Number(row.ts),
+        );
+        counts.reviews += 1;
+      }
+      if (includeSettings) {
+        const settings = asRows(this.userDb, "SELECT key, value, updated_at FROM settings ORDER BY key");
+        for (const row of settings) {
+          if (row.key === AI_SERVICE_CONFIG_KEY) continue;
+          const updatedAt = Number(row.updated_at) || 0;
+          this._enqueueSyncEvent(
+            newSyncEventId(),
+            "setting",
+            { key: row.key, value: String(row.value), updatedAt },
+            updatedAt,
+          );
+          counts.settings += 1;
+        }
+      }
+      const caches = asRows(this.userDb, "SELECT key, value, ts FROM ai_cache ORDER BY key");
+      for (const row of caches) {
+        const ts = Number(row.ts) || 0;
+        this._enqueueSyncEvent(
+          newSyncEventId(),
+          "ai_cache",
+          { key: row.key, value: String(row.value), ts },
+          ts,
+        );
+        counts.aiCache += 1;
+      }
+    });
+    this._syncActive = true;
+    return counts;
+  }
+
+  async _replayReviewLogs(sortedEvents) {
+    const states = new Map();
+    if (!sortedEvents.length) return { states, finalState: null };
+    let card = await this.scheduler.newCard({ now: new Date(sortedEvents[0].ts) });
+    card.cardId = sortedEvents[0].lexeme_key;
+    let lastRating = null;
+    let updatedAt = null;
+    let paramVersion = null;
+    for (const event of sortedEvents) {
+      const stateBefore = JSON.stringify(card);
+      const result = await this.scheduler.review({
+        card,
+        grade: Number(event.rating),
+        now: new Date(event.ts),
+      });
+      card = result.card;
+      states.set(event.event_id, { stateBefore, stateAfter: JSON.stringify(card) });
+      lastRating = Number(event.rating);
+      updatedAt = event.ts;
+      paramVersion = event.param_version;
+    }
+    return {
+      states,
+      finalState: JSON.stringify(card),
+      firstLearnedAt: sortedEvents[0].ts,
+      lastRating,
+      updatedAt,
+      paramVersion,
+    };
+  }
+
+  /**
+   * Merge remote review/setting/cache events without echoing them back into the
+   * outbox. Review cards are replayed from the complete merged event history so
+   * concurrent offline reviews of the same word converge deterministically.
+   */
+  async applyRemoteSyncEvents(rawEvents) {
+    const events = [];
+    const seen = new Set();
+    for (const raw of Array.isArray(rawEvents) ? rawEvents : []) {
+      const normalized = normalizeRemoteSyncEvent(raw);
+      if (!normalized || seen.has(normalized.id)) continue;
+      seen.add(normalized.id);
+      events.push(normalized);
+    }
+    const summary = { reviewEventsAdded: 0, settingsUpdated: 0, aiCacheUpdated: 0, affectedLexemes: 0 };
+    if (!events.length) return summary;
+
+    return this._transaction(async () => {
+      const newReviewsByLexeme = new Map();
+      for (const event of events) {
+        if (event.kind !== "review") continue;
+        const exists = asOne(this.userDb, "SELECT 1 AS found FROM review_log WHERE event_id = ?", [event.id]);
+        if (exists) continue;
+        if (!newReviewsByLexeme.has(event.data.lexemeKey)) newReviewsByLexeme.set(event.data.lexemeKey, []);
+        newReviewsByLexeme.get(event.data.lexemeKey).push(event);
+      }
+
+      for (const [lexemeKey, incoming] of newReviewsByLexeme) {
+        const existing = asRows(
+          this.userDb,
+          `SELECT event_id, lexeme_key, ts, rating, elapsed_ms, queue_type, param_version
+           FROM review_log WHERE lexeme_key = ?`,
+          [lexemeKey],
+        );
+        const combined = new Map();
+        for (const row of existing) {
+          if (!row.event_id) continue;
+          combined.set(row.event_id, {
+            event_id: row.event_id,
+            lexeme_key: row.lexeme_key,
+            ts: Number(row.ts),
+            rating: Number(row.rating),
+            elapsed_ms: Number(row.elapsed_ms) || 0,
+            queue_type: row.queue_type || "new",
+            param_version: row.param_version,
+          });
+        }
+        for (const event of incoming) {
+          combined.set(event.id, {
+            event_id: event.id,
+            lexeme_key: lexemeKey,
+            ts: event.data.ts,
+            rating: event.data.rating,
+            elapsed_ms: event.data.elapsedMs,
+            queue_type: event.data.queueType,
+            param_version: event.data.paramVersion,
+          });
+        }
+        const sorted = [...combined.values()].sort(
+          (a, b) => a.ts - b.ts || (a.event_id < b.event_id ? -1 : a.event_id > b.event_id ? 1 : 0),
+        );
+        if (!sorted.length) continue;
+        const replay = await this._replayReviewLogs(sorted);
+        for (const event of incoming) {
+          const replayState = replay.states.get(event.id);
+          this.userDb.run(
+            `INSERT OR IGNORE INTO review_log
+               (event_id, lexeme_key, ts, rating, state_before, state_after, param_version, elapsed_ms, queue_type)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              event.id,
+              lexemeKey,
+              event.data.ts,
+              event.data.rating,
+              replayState.stateBefore,
+              replayState.stateAfter,
+              event.data.paramVersion,
+              event.data.elapsedMs,
+              event.data.queueType,
+            ],
+          );
+          summary.reviewEventsAdded += 1;
+        }
+        for (const event of sorted) {
+          const replayState = replay.states.get(event.event_id);
+          if (!replayState) continue;
+          this.userDb.run(
+            "UPDATE review_log SET state_before = ?, state_after = ? WHERE event_id = ?",
+            [replayState.stateBefore, replayState.stateAfter, event.event_id],
+          );
+        }
+        this.userDb.run(
+          `INSERT INTO card
+             (lexeme_key, task_type, fsrs_state, first_learned_at, last_rating, param_version, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(lexeme_key) DO UPDATE SET
+             fsrs_state = excluded.fsrs_state,
+             first_learned_at = excluded.first_learned_at,
+             last_rating = excluded.last_rating,
+             param_version = excluded.param_version,
+             updated_at = excluded.updated_at`,
+          [
+            lexemeKey,
+            TASK_TYPE,
+            replay.finalState,
+            replay.firstLearnedAt,
+            replay.lastRating,
+            replay.paramVersion,
+            replay.updatedAt,
+          ],
+        );
+        summary.affectedLexemes += 1;
+      }
+
+      for (const event of events) {
+        if (event.kind === "setting") {
+          const { key, value, updatedAt } = event.data;
+          const current = asOne(
+            this.userDb,
+            "SELECT value, updated_at FROM settings WHERE key = ?",
+            [key],
+          );
+          const currentUpdatedAt = Number(current?.updated_at) || 0;
+          const currentValue = current ? String(current.value) : "";
+          if (
+            !current ||
+            updatedAt > currentUpdatedAt ||
+            (updatedAt === currentUpdatedAt && value > currentValue)
+          ) {
+            this.userDb.run(
+              `INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+              [key, value, updatedAt],
+            );
+            summary.settingsUpdated += 1;
+          }
+        } else if (event.kind === "ai_cache") {
+          const { key, value, ts } = event.data;
+          const current = asOne(this.userDb, "SELECT value, ts FROM ai_cache WHERE key = ?", [key]);
+          const currentTs = Number(current?.ts) || 0;
+          const currentValue = current ? String(current.value) : "";
+          if (!current || ts > currentTs || (ts === currentTs && value > currentValue)) {
+            this.userDb.run(
+              `INSERT INTO ai_cache (key, value, ts) VALUES (?, ?, ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value, ts = excluded.ts`,
+              [key, value, ts],
+            );
+            summary.aiCacheUpdated += 1;
+          }
+        }
+      }
+      return summary;
+    });
   }
 
   async exportData() {
@@ -882,6 +1371,7 @@ export class SqlJsStorage {
       this.userDb.run("DELETE FROM user_lexeme");
       this.userDb.run("DELETE FROM ai_cache");
       this.userDb.run("DELETE FROM settings");
+      this.userDb.run("DELETE FROM sync_outbox");
       for (const card of cards) {
         this.userDb.run(
           `INSERT INTO card (lexeme_key, task_type, fsrs_state, first_learned_at, last_rating, param_version, updated_at)
@@ -898,10 +1388,13 @@ export class SqlJsStorage {
         );
       }
       for (const log of reviewLogs) {
+        const eventId = /^[A-Za-z0-9_-]{8,80}$/.test(String(log.event_id || ""))
+          ? String(log.event_id)
+          : newSyncEventId();
         this.userDb.run(
           `INSERT INTO review_log
-             (id, lexeme_key, ts, rating, state_before, state_after, param_version, elapsed_ms, queue_type)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (id, lexeme_key, ts, rating, state_before, state_after, param_version, elapsed_ms, queue_type, event_id)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [
             log.id ?? null,
             log.lexeme_key,
@@ -912,6 +1405,7 @@ export class SqlJsStorage {
             log.param_version ?? PARAM_VERSION,
             log.elapsed_ms ?? null,
             log.queue_type ?? null,
+            eventId,
           ],
         );
       }
@@ -928,12 +1422,20 @@ export class SqlJsStorage {
         );
       }
       for (const item of portableSettings) {
-        this.userDb.run("INSERT INTO settings (key, value) VALUES (?, ?)", [item.key, String(item.value)]);
+        this.userDb.run("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)", [
+          item.key,
+          String(item.value),
+          Number.isFinite(Number(item.updated_at)) ? Math.max(0, Math.trunc(Number(item.updated_at))) : 0,
+        ]);
       }
       // API credentials never travel in a backup.  Keep the credentials that
       // already belong to this browser even while restoring everything else.
       if (localAiConfig !== undefined) {
-        this.userDb.run("INSERT INTO settings (key, value) VALUES (?, ?)", [AI_SERVICE_CONFIG_KEY, localAiConfig]);
+        this.userDb.run("INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)", [
+          AI_SERVICE_CONFIG_KEY,
+          localAiConfig,
+          0,
+        ]);
       }
       this.userDb.run("DELETE FROM sqlite_sequence WHERE name = 'review_log'");
       if (payload.dbCreatedAt) {
@@ -959,6 +1461,7 @@ export class SqlJsStorage {
     await this._transaction(() => {
       this.userDb.run("DELETE FROM card");
       this.userDb.run("DELETE FROM review_log");
+      this.userDb.run("DELETE FROM sync_outbox WHERE kind = 'review'");
       this.userDb.run("DELETE FROM sqlite_sequence WHERE name = 'review_log'");
     });
   }

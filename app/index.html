@@ -538,13 +538,55 @@
             <p id="new-target-preview" class="form-note"></p>
           </section>
 
+          <section class="modal-section" id="cloud-sync-section">
+            <h3>云同步 <span class="version-badge">同步码配对</span></h3>
+            <p class="modal-copy">
+              用一个同步码把电脑和手机加入同一个同步空间。学习记录、设置与 AI 生成缓存会合并同步；API Key 不会上传。
+            </p>
+            <p id="sync-unavailable-note" class="ai-runtime-note" hidden>
+              云端服务地址尚未配置；请先完成 Cloudflare 后端部署并更新应用配置。
+            </p>
+            <div id="sync-unpaired">
+              <div class="sync-actions">
+                <button id="btn-sync-create" class="soft-btn" type="button">创建同步空间</button>
+              </div>
+              <div class="sync-join">
+                <label class="field">
+                  <span>已有同步码？在另一台设备上创建后输入这里</span>
+                  <input
+                    id="sync-code-input"
+                    type="text"
+                    autocomplete="off"
+                    autocapitalize="characters"
+                    spellcheck="false"
+                    placeholder="WQ-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+                  />
+                </label>
+                <button id="btn-sync-join" class="soft-btn" type="button">加入同步空间</button>
+              </div>
+            </div>
+            <div id="sync-paired" hidden>
+              <p class="form-note"><strong>当前同步码</strong>：只保存在已配对的设备与本机浏览器，请只分享给自己的设备。</p>
+              <div class="sync-code-row">
+                <code id="sync-code-display"></code>
+                <button id="btn-sync-copy" class="soft-btn" type="button">复制同步码</button>
+              </div>
+              <div class="sync-actions">
+                <button id="btn-sync-now" class="primary-btn" type="button">立即同步</button>
+                <button id="btn-sync-disconnect" class="soft-btn" type="button">断开本机</button>
+              </div>
+            </div>
+            <p id="sync-status" class="form-note" role="status"></p>
+            <p id="sync-error" class="form-note form-error" role="alert" hidden></p>
+          </section>
+
           <section class="modal-section" id="ai-service-section">
             <h3>API 服务 <span class="version-badge">用户自备 Key</span></h3>
             <p id="ai-service-intro" class="modal-copy">
               这里只管理接口配置和 AI 调用的总开关。具体服务在右侧“探索词源与构词”卡片内按词触发，不会自动请求或批量请求。
             </p>
             <p id="ai-runtime-note" class="ai-runtime-note" hidden>
-              当前是通过网页访问的静态版，不提供本机 AI 转发服务；词源解释与记忆钩子的在线生成请在桌面单文件版中使用。核心学习、离线缓存与备份不受影响。
+              需要先在“云同步”中创建或加入同步空间，才能使用云端 AI 转发。核心学习、离线缓存与备份不受影响。
             </p>
             <div class="form-grid">
               <label class="field">
@@ -689,7 +731,7 @@
             词典、例句、构词数据与学习记录完全离线。只有你在“数据与设置 → API 服务”中打开总开关，并在右侧词源卡片内点击“生成词源解释”或“生成记忆钩子”时，当前单词及该服务所需的最小信息才会经本机服务转发到你填写的 API 服务商；词源解释另含上方词源链，不点击不会调用。API Key 不进入备份，也不发送给本软件的开发方。
           </p>
           <p class="form-note ai-runtime-note" id="info-ai-runtime-note" hidden>
-            在线网页版不包含本机 AI 转发服务；AI 词源解释与记忆钩子请在桌面单文件版中生成。
+            在线网页版需要先加入同步空间，才能通过云端后端转发 AI 词源解释与记忆钩子；API Key 不会写入云端数据库。
           </p>
         </section>
 
@@ -707,6 +749,7 @@
     </dialog>
 
     <!-- Vendored, pinned libraries: no CDN and no runtime build step. -->
+    <script src="./cloud-config.js"></script>
     <script src="./vendor/sql.js/sql-wasm.js"></script>
     <script src="./vendor/ts-fsrs/index.umd.js"></script>
     <script type="module" src="./app.js"></script>

@@ -2753,6 +2753,70 @@ button.part-chip:hover {
   margin-top: 10px;
 }
 
+.sync-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+  margin-top: 12px;
+}
+
+.sync-actions .primary-btn,
+.sync-actions .soft-btn {
+  min-height: 38px;
+  padding: 7px 13px;
+  font-size: 0.75rem;
+}
+
+.sync-join {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 9px;
+  margin-top: 14px;
+}
+
+.sync-join .field {
+  flex: 1 1 300px;
+  margin: 0;
+}
+
+.sync-join .soft-btn {
+  flex: 0 0 auto;
+  min-height: 42px;
+  padding: 8px 13px;
+  font-size: 0.75rem;
+}
+
+.sync-code-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 9px;
+  margin-top: 8px;
+}
+
+.sync-code-row code {
+  flex: 1 1 240px;
+  padding: 9px 11px;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  letter-spacing: 0.025em;
+  overflow-wrap: anywhere;
+  user-select: all;
+  background: rgba(255, 252, 245, 0.82);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.sync-code-row .soft-btn {
+  min-height: 38px;
+  padding: 7px 12px;
+  font-size: 0.75rem;
+}
+
 .info-points {
   display: grid;
   gap: 6px;
