@@ -6,9 +6,9 @@
     <meta name="theme-color" content="#f3efe5" />
     <meta
       name="description"
-      content="本地背单词应用：先回忆、翻面核对、按真实感受评分，以词源与构词为知识导航，以 FSRS 安排复习。"
+      content="忘荃：本地优先的英语背单词应用。以词源与构词为知识导航，用主动回忆与 FSRS-6 安排复习。"
     />
-    <title>词源 · 背单词</title>
+    <title>忘荃 · 背单词</title>
     <link
       rel="icon"
       href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='12' fill='%231e2c24'/%3E%3Cpath d='M20 33V19M20 23c-5.5 0-9-3.4-9.5-8.7 5.4-.2 9.2 2.7 9.5 8.7ZM20 17c5.4 0 8.8-3.2 9.4-8.4-5.3-.2-9 2.6-9.4 8.4ZM11 33h18' fill='none' stroke='%23f4ead4' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"
@@ -19,7 +19,7 @@
     <div id="app" class="app-shell">
       <header class="topbar">
         <div class="topbar-inner">
-          <a class="brand" href="./" aria-label="词源 · 今日学习">
+          <a class="brand" href="./" aria-label="忘荃 · 今日学习">
             <span class="brand-mark" aria-hidden="true">
               <svg viewBox="0 0 40 40" role="img">
                 <path d="M20 33V19" />
@@ -30,8 +30,8 @@
               </svg>
             </span>
             <span class="brand-text">
-              <span class="brand-name">词源</span>
-              <span class="brand-sub">WORD ORIGIN</span>
+              <span class="brand-name">忘荃</span>
+              <span class="brand-sub">WANGQUAN</span>
             </span>
           </a>
 
@@ -46,7 +46,7 @@
                 <circle cx="10" cy="10" r="7.5" />
                 <path d="M10 9v5M10 6.2v.2" />
               </svg>
-              <span>词库与来源</span>
+              <span>关于忘荃</span>
             </button>
             <button class="text-btn top-btn top-btn-strong" id="btn-settings" type="button">
               <svg viewBox="0 0 20 20" aria-hidden="true">
@@ -418,7 +418,7 @@
           <span class="footer-sep">·</span>
           CC BY-SA 4.0
         </p>
-        <p class="footer-quiet">本地应用 v0.7.0 · 学习数据只保存在此浏览器中，请定期导出备份。</p>
+        <p class="footer-quiet">忘荃 v0.7.0 · 学习数据只保存在此浏览器中，请定期导出备份。</p>
       </footer>
 
       <div id="toast" class="toast" role="status" aria-live="polite"></div>
@@ -624,12 +624,22 @@
     <dialog id="info-dialog" class="modal" aria-labelledby="info-title">
       <header class="modal-head">
         <div>
-          <p class="eyebrow">ABOUT THE DICTIONARY</p>
-          <h2 id="info-title">词库与来源</h2>
+          <p class="eyebrow">ABOUT WANGQUAN</p>
+          <h2 id="info-title">关于忘荃</h2>
         </div>
         <button class="modal-close" type="button" data-close="info-dialog" aria-label="关闭说明">×</button>
       </header>
       <div class="modal-body">
+        <section class="modal-section app-name-origin">
+          <h3>名称与旨趣</h3>
+          <blockquote>
+            《庄子·外物》：“筌者所以在鱼，得鱼而忘荃；蹄者所以在兔，得兔而忘蹄；言者所以在意，得意而忘言。”
+          </blockquote>
+          <p>
+            词源追溯向我们展示了语词的历史脉络，我们轻掠于词源的流变之上，在旅程的末尾拾起某个语词，它固然凝结着历史源流，但也不必时刻背负，领会意义即可。
+          </p>
+        </section>
+
         <section class="modal-section">
           <h3 id="info-deck-title">统一词库与词表范围</h3>
           <p class="modal-copy" id="info-deck-copy"></p>

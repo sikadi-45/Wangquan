@@ -62,7 +62,7 @@ function loadEmbeddedAssets() {
 
 async function main() {
   if (args.includes("--help") || args.includes("-h")) {
-    console.log("词源单文件版：双击即可启动，并在默认浏览器中打开。");
+    console.log("忘荃单文件版：双击即可启动，并在默认浏览器中打开。");
     console.log("可选参数：--port=4174  --no-open");
     return;
   }
@@ -88,7 +88,7 @@ async function main() {
       alreadyRunning = false;
     }
     if (alreadyRunning) {
-      console.log(`词源已经在运行：${url}`);
+      console.log(`忘荃已经在运行：${url}`);
       if (shouldOpen) openInBrowser(url);
       return;
     }
@@ -97,14 +97,14 @@ async function main() {
     );
   }
 
-  console.log(`词源本地应用已启动：${running.url}`);
+  console.log(`忘荃本地应用已启动：${running.url}`);
   if (shouldOpen) {
     console.log("正在用默认浏览器打开；如果浏览器没有自动打开，请手动访问上面的地址。");
     openInBrowser(running.url);
   } else {
     console.log(`请在浏览器中打开：${running.url}`);
   }
-  console.log("学习数据保存在浏览器中；保持此窗口打开即可继续使用，关闭窗口即停止词源。");
+  console.log("学习数据保存在浏览器中；保持此窗口打开即可继续使用，关闭窗口即停止忘荃。");
 
   const shutdown = async () => {
     await running.close();

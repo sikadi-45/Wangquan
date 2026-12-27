@@ -221,7 +221,7 @@ async function runCli() {
   const host = process.env.HOST || "127.0.0.1";
   try {
     const running = await startServer({ port, host });
-    console.log(`词源本地应用已启动：${running.url}`);
+    console.log(`忘荃本地应用已启动：${running.url}`);
     console.log("按 Ctrl+C 停止本地服务。");
     const shutdown = async () => {
       await running.close();

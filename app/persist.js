@@ -7,6 +7,8 @@
 // SQLite WASM remains the single user database.
 
 export const LEGACY_STORAGE_KEY = "word-origin.user.sqlite.v1";
+// Historical storage names predate the product name "忘荃". Keep them stable
+// so existing learning data continues to load after the rename.
 const DB_NAME = "word-origin-local";
 const STORE_NAME = "files";
 const DB_KEY = "user.sqlite";

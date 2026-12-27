@@ -3,7 +3,7 @@
 //
 //     npm run package:win
 //
-// Output: dist/词源.exe
+// Output: dist/忘荃.exe
 //
 // The generated executable embeds a Copy of the current Node runtime, the
 // bundled local server and every file under app/ (HTML, CSS, JS, WASM, SQLite
@@ -25,7 +25,7 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const APP_DIR = path.join(ROOT, "app");
 const BUILD_DIR = path.join(ROOT, ".build-standalone");
 const DIST_DIR = path.join(ROOT, "dist");
-const OUTPUT = path.join(DIST_DIR, "词源.exe");
+const OUTPUT = path.join(DIST_DIR, "忘荃.exe");
 const SEA_FUSE = "NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2";
 
 async function listFiles(directory, relative = "") {

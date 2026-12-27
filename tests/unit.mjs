@@ -322,7 +322,7 @@ await test("dictionary metadata and initial 20-new-card queue", async () => {
 
 await test("static server serves embedded assets for the single-file build", async () => {
   const assets = new Map([
-    ["index.html", Buffer.from("<!doctype html><title>词源测试</title>")],
+    ["index.html", Buffer.from("<!doctype html><title>忘荃测试</title>")],
     ["app.js", Buffer.from("console.log('embedded asset');")],
     ["data/example.bin", Buffer.from([0, 1, 2, 255])],
   ]);
@@ -332,7 +332,7 @@ await test("static server serves embedded assets for the single-file build", asy
     assert.equal(index.status, 200);
     assert.equal(index.headers.get("x-word-origin-app"), "word-origin");
     assert.match(index.headers.get("content-type"), /text\/html/);
-    assert.match(await index.text(), /词源测试/);
+    assert.match(await index.text(), /忘荃测试/);
     const script = await fetch(`${appServer.url}/app.js`);
     assert.equal(script.status, 200);
     assert.match(script.headers.get("content-type"), /text\/javascript/);

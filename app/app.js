@@ -1417,7 +1417,7 @@ async function exportBackup() {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
-  link.download = `word-origin-backup-${localDateString(Date.now())}.json`;
+  link.download = `wangquan-backup-${localDateString(Date.now())}.json`;
   link.style.display = "none";
   document.body.appendChild(link);
   link.click();

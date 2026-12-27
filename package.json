@@ -2,7 +2,7 @@
   "name": "word-origin-prototype",
   "version": "0.7.0",
   "private": true,
-  "description": "本地背单词应用：词库成员索引 + 词源与构词 + FSRS-6 + 用户自备 API 词源解释/记忆钩子",
+  "description": "忘荃：以词源与构词为知识导航的本地英语背单词应用，使用 FSRS-6 与用户自备 AI 服务",
   "type": "module",
   "scripts": {
     "start": "node scripts/serve.mjs",
