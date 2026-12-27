@@ -1,5 +1,9 @@
 # wangquan-cloud
 
+> Legacy optional backend. The current 忘荃 web deployment uses Tencent CloudBase
+> PostgreSQL + HTTP cloud function and points `app/cloud-config.js` at that gateway.
+> This directory is kept for reference and its test suite remains runnable.
+
 Cloudflare Workers + D1 backend for the optional paired-device sync and AI relay in 忘荃.
 It has no accounts or OAuth: creating a space returns a high-entropy sync code, and that code
 is the bearer credential shared by the paired devices. Only `cloudflare/` is part of this

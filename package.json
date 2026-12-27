@@ -9,19 +9,22 @@
     "package:win": "node scripts/build-standalone.mjs",
     "cloud:dev": "wrangler dev --config cloudflare/wrangler.toml",
     "cloud:deploy": "wrangler deploy --config cloudflare/wrangler.toml",
+    "cloudbase:deploy": "tcb deploy --yes",
     "data:build": "python pipeline/build_dict.py",
     "test:data": "python pipeline/test_dict.py",
     "test:unit": "node tests/unit.mjs",
     "test:cloud": "node cloudflare/test/worker.test.mjs",
+    "test:cloudbase": "node cloudbase/test/api.test.mjs",
     "test:e2e": "node tests/e2e.mjs",
-    "test": "npm run test:data && npm run test:unit && npm run test:cloud",
-    "test:all": "npm run test:data && npm run test:unit && npm run test:cloud && npm run test:e2e"
+    "test": "npm run test:data && npm run test:unit && npm run test:cloud && npm run test:cloudbase",
+    "test:all": "npm run test:data && npm run test:unit && npm run test:cloud && npm run test:cloudbase && npm run test:e2e"
   },
   "dependencies": {
     "sql.js": "1.17.0",
     "ts-fsrs": "6.0.1"
   },
   "devDependencies": {
+    "@cloudbase/cli": "3.10.1",
     "fake-indexeddb": "^6.2.9",
     "playwright-core": "1.66.1",
     "postject": "1.0.0-alpha.6",

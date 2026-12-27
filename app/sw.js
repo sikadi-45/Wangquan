@@ -4,7 +4,7 @@
 // desktop app bridge. Bump SHELL_CACHE for shell changes; bump DATA_CACHE when
 // the dictionary data or schema changes.
 
-const SHELL_CACHE = "wangquan-shell-v3";
+const SHELL_CACHE = "wangquan-shell-v4";
 const DATA_CACHE = "wangquan-data-exam-index-v2-schema4";
 
 const SCOPE_URL = new URL("./", self.registration.scope);

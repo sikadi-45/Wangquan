@@ -1,0 +1,48 @@
+{
+  "$schema": "https://static.cloudbase.net/cli/cloudbaserc.schema.json",
+  "envId": "{{env.TCB_ENV_ID}}",
+  "region": "ap-shanghai",
+  "functionRoot": "./cloudbase/functions",
+  "functions": [
+    {
+      "name": "wangquan-api",
+      "type": "HTTP",
+      "runtime": "Nodejs24.11",
+      "handler": "index.main",
+      "timeout": 15,
+      "memorySize": 1024,
+      "installDependency": true,
+      "ignore": ["node_modules", "node_modules/**"],
+      "envVariables": {
+        "CLOUDBASE_APIKEY": "{{env.CLOUDBASE_APIKEY}}"
+      }
+    }
+  ],
+  "hosting": [
+    {
+      "name": "web",
+      "root": "./app",
+      "framework": "static",
+      "outputDir": ".",
+      "deployPath": "/",
+      "ignore": ["*.md"]
+    }
+  ],
+  "gateway": {
+    "routes": [
+      {
+        "path": "/api",
+        "target": "function:wangquan-api",
+        "enablePathTransmission": true
+      },
+      {
+        "path": "/",
+        "target": "hosting:web"
+      }
+    ]
+  },
+  "database": {
+    "type": "postgresql",
+    "migrations": "./cloudbase/migrations"
+  }
+}

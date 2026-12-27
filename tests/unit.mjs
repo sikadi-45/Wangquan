@@ -345,7 +345,7 @@ await test("static server serves embedded assets and PWA files", async () => {
     assert.ok(fs.existsSync(path.join(ROOT, "app", icon.src)), `${icon.src} must exist`);
   }
   const serviceWorker = fs.readFileSync(path.join(ROOT, "app", "sw.js"), "utf8");
-  assert.match(serviceWorker, /wangquan-shell-v3/);
+  assert.match(serviceWorker, /wangquan-shell-v4/);
   assert.match(serviceWorker, /\.\/ai-core\.js/);
   assert.match(serviceWorker, /CACHE_DICTIONARY/);
   assert.match(serviceWorker, /fetchDictionary/);
