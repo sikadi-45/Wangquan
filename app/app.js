@@ -13,6 +13,7 @@ import {
   saveSyncConfig,
   verifySyncCode,
 } from "./cloud-sync.js";
+import { generateMemoryHook, generateOriginExplanation } from "./ai-core.js";
 import {
   AI_SERVICE_CONFIG_KEY,
   DECKS,
@@ -58,10 +59,8 @@ const ETYMOLOGY_REVEAL_HINT =
 const ETYMOLOGY_EMPTY_HINT = "当前没有正在学习的词卡。下一张词会在这里显示词源与构词。";
 const AI_SERVICE_INTRO_DESKTOP =
   "这里只管理接口配置和 AI 调用的总开关。具体服务在右侧“探索词源与构词”卡片内按词触发，不会自动请求或批量请求。";
-const AI_SERVICE_INTRO_STATIC =
-  "在线网页版需要先加入同步空间，才能使用云端 AI 转发；请先在“云同步”中创建或加入。";
-const AI_SERVICE_INTRO_CLOUD =
-  "AI 请求由当前同步空间的云端后端转发。API Key 仍只保存在本机浏览器，仅在点击按钮时随请求发送并转发到服务商，不写入云端数据库或备份。";
+const AI_SERVICE_INTRO_DIRECT =
+  "在线网页版由浏览器直接请求你配置的 API 服务，API Key 只保存在当前浏览器，不经过忘荃服务器。请使用允许浏览器跨域（CORS）的接口；默认 DeepSeek 地址支持直连。";
 
 const state = {
   storage: null,
@@ -410,7 +409,7 @@ function hasCloudSync() {
 }
 
 function hasAiTransport() {
-  return state.aiBridgeAvailable || (hasCloudSync() && Boolean(getCloudApiBase()));
+  return typeof globalThis.fetch === "function";
 }
 
 function updateAiKeyStatus() {
@@ -427,7 +426,7 @@ function updateAiKeyStatus() {
 
 function aiReadinessMessage() {
   if (!hasAiTransport()) {
-    return "在线网页版需要先加入同步空间，才能在云端生成词源解释与记忆钩子。";
+    return "当前浏览器环境不支持网络请求，无法调用 AI 服务。";
   }
   if (!state.aiConfig.enabled) {
     return "请先在“数据与设置 → API 服务”中打开“允许调用 AI 服务”总开关。";
@@ -438,21 +437,27 @@ function aiReadinessMessage() {
   if (!isValidAiBaseUrl(state.aiConfig.baseUrl)) {
     return "API 地址格式不正确，请先在“数据与设置 → API 服务”中修正并保存。";
   }
+  if (!state.aiBridgeAvailable) {
+    try {
+      if (new URL(state.aiConfig.baseUrl).protocol !== "https:") {
+        return "在线网页版只能直连 HTTPS 的 API 地址，请修改 API 地址后重试。";
+      }
+    } catch {
+      return "API 地址格式不正确，请先在“数据与设置 → API 服务”中修正并保存。";
+    }
+  }
   return "";
 }
 
 function applyRuntimeCapabilities() {
   const bridgeAvailable = state.aiBridgeAvailable;
-  const cloudTransport = hasCloudSync() && Boolean(getCloudApiBase());
-  const aiAvailable = bridgeAvailable || cloudTransport;
+  const aiAvailable = hasAiTransport();
   const aiSection = $("ai-service-section");
   $("ai-runtime-note").hidden = aiAvailable;
   $("info-ai-runtime-note").hidden = aiAvailable;
   $("ai-service-intro").textContent = bridgeAvailable
     ? AI_SERVICE_INTRO_DESKTOP
-    : cloudTransport
-      ? AI_SERVICE_INTRO_CLOUD
-      : AI_SERVICE_INTRO_STATIC;
+    : AI_SERVICE_INTRO_DIRECT;
   aiSection.classList.toggle("is-unavailable", !aiAvailable);
   aiSection.querySelectorAll("input, button").forEach((control) => {
     control.disabled = !aiAvailable;
@@ -1007,19 +1012,17 @@ async function submitRating(rating) {
    ------------------------------------------------------------ */
 
 async function requestAiJson(endpoint, body) {
-  const remote = !state.aiBridgeAvailable;
-  if (remote && !hasAiTransport()) {
-    const error = new Error("请先在“数据与设置 → 云同步”中创建或加入同步空间，再使用云端 AI 转发。");
-    error.status = 403;
-    error.code = "CLOUD_SYNC_REQUIRED";
+  if (!state.aiBridgeAvailable) {
+    const error = new Error("当前没有本机 AI 转发服务。");
+    error.status = 400;
+    error.code = "AI_BRIDGE_UNAVAILABLE";
     throw error;
   }
-  const target = remote ? `${getCloudApiBase()}${endpoint}` : endpoint;
+  const target = endpoint;
   let lastError;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     try {
       const headers = { "Content-Type": "application/json" };
-      if (remote) headers.Authorization = `Bearer ${state.syncConfig.code}`;
       const response = await fetch(target, {
         method: "POST",
         headers,
@@ -1043,9 +1046,7 @@ async function requestAiJson(endpoint, body) {
         ? error
         : Object.assign(
             new Error(
-              remote
-                ? "无法连接云端 AI 转发服务，请检查网络和同步状态。"
-                : "无法连接本机 AI 服务，请确认应用服务仍在运行。",
+              "无法连接本机 AI 服务，请确认应用服务仍在运行。",
             ),
             {
               status: 0,
@@ -1060,6 +1061,19 @@ async function requestAiJson(endpoint, body) {
   throw lastError;
 }
 
+function annotateDirectAiError(error) {
+  if (error?.code === "UPSTREAM_UNREACHABLE") {
+    const wrapped = new Error(
+      "无法从浏览器连接所配置的 API 服务。请检查网络和 API 地址，并确认该服务允许浏览器跨域（CORS）调用；默认 DeepSeek 接口支持直连。",
+    );
+    wrapped.status = 502;
+    wrapped.code = "DIRECT_AI_UNREACHABLE";
+    wrapped.cause = error;
+    return wrapped;
+  }
+  return error;
+}
+
 function aiRequestConfig(config) {
   return {
     apiKey: config.apiKey,
@@ -1071,13 +1085,25 @@ function aiRequestConfig(config) {
 
 async function requestMemoryHook(target, config = state.aiConfig) {
   if (!config.apiKey) throw new Error("请先在 API 服务中填写并保存你的 API Key。");
-  const payload = await requestAiJson("/api/ai/memory-hook", {
-    config: aiRequestConfig(config),
+  const request = {
     word: target.word,
     pos: target.pos || "",
     definitionCn: target.definitionCn || "",
     phonetic: target.phonetic || "",
-  });
+  };
+  let payload;
+  if (state.aiBridgeAvailable) {
+    payload = await requestAiJson("/api/ai/memory-hook", {
+      config: aiRequestConfig(config),
+      ...request,
+    });
+  } else {
+    try {
+      payload = await generateMemoryHook({ config, ...request });
+    } catch (error) {
+      throw annotateDirectAiError(error);
+    }
+  }
   const hook = String(payload?.memory_hook || "").trim();
   if (!hook) {
     const error = new Error("API 没有返回可用的记忆钩子。");
@@ -1097,14 +1123,26 @@ async function requestOriginExplanation(lexeme, config = state.aiConfig) {
     gloss: link.gloss,
   }));
   if (!chain.length) throw new Error("这个单词没有可用的结构化词源链。");
-  const payload = await requestAiJson("/api/ai/origin-explanation", {
-    config: aiRequestConfig(config),
+  const request = {
     word: lexeme.word,
     pos: lexeme.pos || "",
     definitionCn: lexeme.definitionCn || "",
     phonetic: lexeme.phonetic || "",
     chain,
-  });
+  };
+  let payload;
+  if (state.aiBridgeAvailable) {
+    payload = await requestAiJson("/api/ai/origin-explanation", {
+      config: aiRequestConfig(config),
+      ...request,
+    });
+  } else {
+    try {
+      payload = await generateOriginExplanation({ config, ...request });
+    } catch (error) {
+      throw annotateDirectAiError(error);
+    }
+  }
   const explanation = String(payload?.explanation || "").trim();
   if (!explanation) {
     const error = new Error("API 没有返回可用的词源解释。");

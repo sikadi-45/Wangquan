@@ -345,6 +345,8 @@ await test("static server serves embedded assets and PWA files", async () => {
     assert.ok(fs.existsSync(path.join(ROOT, "app", icon.src)), `${icon.src} must exist`);
   }
   const serviceWorker = fs.readFileSync(path.join(ROOT, "app", "sw.js"), "utf8");
+  assert.match(serviceWorker, /wangquan-shell-v3/);
+  assert.match(serviceWorker, /\.\/ai-core\.js/);
   assert.match(serviceWorker, /CACHE_DICTIONARY/);
   assert.match(serviceWorker, /fetchDictionary/);
   assert.match(serviceWorker, /request\.mode === "navigate"/);
@@ -1729,6 +1731,63 @@ await test("AI service: endpoint resolution, payload sanitization, and user-faci
   assert.match(originRequest.messages[0].content, /只能使用用户提供的词形/);
   assert.match(originRequest.messages[1].content, /拉丁语｜considerare/);
   assert.equal(JSON.stringify(originResult).includes("sk-unit-test-secret"), false);
+});
+
+await test("browser AI core: direct CORS-ready requests and static PWA wiring", async () => {
+  const corePath = path.join(ROOT, "app", "ai-core.js");
+  const coreSource = fs.readFileSync(corePath, "utf8");
+  assert.ok(fs.existsSync(corePath));
+  assert.doesNotMatch(coreSource, /\bBuffer\b|\bprocess\.|\bnode:[\w-]+/);
+  assert.doesNotMatch(coreSource, /User-Agent/);
+
+  const config = {
+    apiKey: "sk-browser-unit-test",
+    baseUrl: "https://api.deepseek.com",
+    model: "deepseek-flash",
+    enabled: true,
+  };
+  let captured;
+  const directResult = await generateMemoryHook({
+    config,
+    word: "of",
+    pos: "prep",
+    definitionCn: "的，属于",
+    fetchImpl: async (url, init) => {
+      captured = { url, init };
+      return new Response(
+        JSON.stringify({ choices: [{ message: { content: "{\"memory_hook\":\"of 表示所属或来源。\"}" } }] }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    },
+  });
+  assert.equal(captured.url, "https://api.deepseek.com/chat/completions");
+  assert.equal(captured.init.method, "POST");
+  assert.equal(captured.init.headers.Authorization, "Bearer sk-browser-unit-test");
+  assert.equal("User-Agent" in captured.init.headers, false);
+  assert.equal(directResult.memory_hook, "of 表示所属或来源。");
+
+  await assert.rejects(
+    generateMemoryHook({
+      config,
+      word: "of",
+      pos: "prep",
+      definitionCn: "的，属于",
+      fetchImpl: async () => {
+        throw new TypeError("Failed to fetch");
+      },
+    }),
+    (error) =>
+      error instanceof AiServiceError &&
+      error.status === 502 &&
+      error.code === "UPSTREAM_UNREACHABLE",
+  );
+
+  const appSource = fs.readFileSync(path.join(ROOT, "app", "app.js"), "utf8");
+  assert.match(appSource, /from "\.\/ai-core\.js"/);
+  assert.match(appSource, /AI_SERVICE_INTRO_DIRECT/);
+  assert.match(appSource, /generateMemoryHook\(\{ config, \.\.\.request \}\)/);
+  assert.match(appSource, /generateOriginExplanation\(\{ config, \.\.\.request \}\)/);
+  assert.doesNotMatch(appSource, /在线网页版需要先加入同步空间/);
 });
 
 await test("local AI HTTP route forwards only the minimal word request and never echoes the key", async () => {

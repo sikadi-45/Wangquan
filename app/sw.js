@@ -4,7 +4,7 @@
 // desktop app bridge. Bump SHELL_CACHE for shell changes; bump DATA_CACHE when
 // the dictionary data or schema changes.
 
-const SHELL_CACHE = "wangquan-shell-v2";
+const SHELL_CACHE = "wangquan-shell-v3";
 const DATA_CACHE = "wangquan-data-exam-index-v2-schema4";
 
 const SCOPE_URL = new URL("./", self.registration.scope);
@@ -22,6 +22,7 @@ const SHELL_ASSETS = [
   "./storage.js",
   "./persist.js",
   "./backup.js",
+  "./ai-core.js",
   "./cloud-config.js",
   "./cloud-sync.js",
   "./manifest.webmanifest",
