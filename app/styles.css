@@ -2431,6 +2431,25 @@ button.part-chip:hover {
   line-height: 1.85;
 }
 
+.ai-runtime-note {
+  margin: 0 0 10px;
+  padding: 11px 13px;
+  color: var(--ink-soft);
+  font-size: 0.8rem;
+  line-height: 1.7;
+  background: rgba(188, 150, 84, 0.1);
+  border: 1px solid rgba(188, 150, 84, 0.25);
+  border-radius: 12px;
+}
+
+#ai-service-section.is-unavailable .form-grid,
+#ai-service-section.is-unavailable .service-list,
+#ai-service-section.is-unavailable .api-service-guide,
+#ai-service-section.is-unavailable .api-actions,
+#ai-service-section.is-unavailable > .form-note:not(.ai-runtime-note) {
+  display: none;
+}
+
 .modal-actions {
   display: flex;
   flex-shrink: 0;
@@ -2922,6 +2941,7 @@ button.part-chip:hover {
 
   .top-btn {
     gap: 5px;
+    min-height: 40px;
     padding: 8px 8px;
     font-size: 0.73rem;
   }

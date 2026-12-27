@@ -320,10 +320,36 @@ await test("dictionary metadata and initial 20-new-card queue", async () => {
   storage.close();
 });
 
-await test("static server serves embedded assets for the single-file build", async () => {
+await test("static server serves embedded assets and PWA files", async () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "app", "manifest.webmanifest"), "utf8"));
+  assert.equal(manifest.name, "忘荃 · 背单词");
+  assert.equal(manifest.display, "standalone");
+  assert.equal(manifest.start_url, "./");
+  assert.equal(manifest.scope, "./");
+  assert.deepEqual(
+    manifest.icons.map((icon) => [icon.sizes, icon.type]),
+    [
+      ["192x192", "image/png"],
+      ["512x512", "image/png"],
+    ],
+  );
+  for (const icon of manifest.icons) {
+    assert.ok(fs.existsSync(path.join(ROOT, "app", icon.src)), `${icon.src} must exist`);
+  }
+  const serviceWorker = fs.readFileSync(path.join(ROOT, "app", "sw.js"), "utf8");
+  assert.match(serviceWorker, /CACHE_DICTIONARY/);
+  assert.match(serviceWorker, /fetchDictionary/);
+  assert.match(serviceWorker, /request\.mode === "navigate"/);
+  const html = fs.readFileSync(path.join(ROOT, "app", "index.html"), "utf8");
+  assert.match(html, /<link rel="manifest" href="\.\/manifest\.webmanifest"/);
+  assert.match(html, /id="pwa-install-section"/);
+  assert.match(html, /id="ai-runtime-note"/);
+  assert.match(html, /id="info-ai-runtime-note"/);
+
   const assets = new Map([
     ["index.html", Buffer.from("<!doctype html><title>忘荃测试</title>")],
     ["app.js", Buffer.from("console.log('embedded asset');")],
+    ["manifest.webmanifest", Buffer.from(JSON.stringify(manifest))],
     ["data/example.bin", Buffer.from([0, 1, 2, 255])],
   ]);
   const appServer = await startServer({ port: 0, host: "127.0.0.1", assets });
@@ -337,6 +363,10 @@ await test("static server serves embedded assets for the single-file build", asy
     assert.equal(script.status, 200);
     assert.match(script.headers.get("content-type"), /text\/javascript/);
     assert.match(await script.text(), /embedded asset/);
+    const manifestResponse = await fetch(`${appServer.url}/manifest.webmanifest`);
+    assert.equal(manifestResponse.status, 200);
+    assert.match(manifestResponse.headers.get("content-type"), /application\/manifest\+json/);
+    assert.equal((await manifestResponse.json()).short_name, "忘荃");
     const binary = await fetch(`${appServer.url}/data/example.bin`);
     assert.equal(binary.status, 200);
     assert.deepEqual([...new Uint8Array(await binary.arrayBuffer())], [0, 1, 2, 255]);

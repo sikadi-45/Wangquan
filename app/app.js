@@ -44,6 +44,10 @@ const WEEKDAYS = ["星期日", "星期一", "星期二", "星期三", "星期四
 const ETYMOLOGY_REVEAL_HINT =
   "翻面核对后，这里会显示当前词的构词拆解、词源链与 AI 词源解释。";
 const ETYMOLOGY_EMPTY_HINT = "当前没有正在学习的词卡。下一张词会在这里显示词源与构词。";
+const AI_SERVICE_INTRO_DESKTOP =
+  "这里只管理接口配置和 AI 调用的总开关。具体服务在右侧“探索词源与构词”卡片内按词触发，不会自动请求或批量请求。";
+const AI_SERVICE_INTRO_STATIC =
+  "在线网页版不包含本机 AI 转发服务；接口与 API Key 配置仅在桌面单文件版中生效。";
 
 const state = {
   storage: null,
@@ -67,6 +71,7 @@ const state = {
   aiConfig: normalizeAiConfig(DEFAULT_AI_CONFIG),
   aiKeyCleared: false,
   aiRequest: null,
+  aiBridgeAvailable: true,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -384,10 +389,14 @@ function updateAiKeyStatus() {
   else if (state.aiConfig.apiKey) text = "已保存 API Key（仅存于当前浏览器，不进入备份）。";
   else text = "尚未保存 API Key。";
   $("ai-key-status").textContent = text;
-  $("btn-clear-ai-key").disabled = !typedKey && !state.aiKeyCleared && !state.aiConfig.apiKey;
+  $("btn-clear-ai-key").disabled =
+    !state.aiBridgeAvailable || (!typedKey && !state.aiKeyCleared && !state.aiConfig.apiKey);
 }
 
 function aiReadinessMessage() {
+  if (!state.aiBridgeAvailable) {
+    return "在线网页版没有本机 AI 转发服务；请在桌面单文件版中生成词源解释与记忆钩子。";
+  }
   if (!state.aiConfig.enabled) {
     return "请先在“数据与设置 → API 服务”中打开“允许调用 AI 服务”总开关。";
   }
@@ -398,6 +407,24 @@ function aiReadinessMessage() {
     return "API 地址格式不正确，请先在“数据与设置 → API 服务”中修正并保存。";
   }
   return "";
+}
+
+function applyRuntimeCapabilities() {
+  const bridgeAvailable = state.aiBridgeAvailable;
+  const aiSection = $("ai-service-section");
+  $("ai-runtime-note").hidden = bridgeAvailable;
+  $("info-ai-runtime-note").hidden = bridgeAvailable;
+  $("ai-service-intro").textContent = bridgeAvailable ? AI_SERVICE_INTRO_DESKTOP : AI_SERVICE_INTRO_STATIC;
+  aiSection.classList.toggle("is-unavailable", !bridgeAvailable);
+  aiSection.querySelectorAll("input, button").forEach((control) => {
+    control.disabled = !bridgeAvailable;
+  });
+  if (bridgeAvailable) updateAiKeyStatus();
+
+  const installed =
+    window.matchMedia?.("(display-mode: standalone)")?.matches === true || navigator.standalone === true;
+  const canInstall = !bridgeAvailable && window.isSecureContext && "serviceWorker" in navigator && !installed;
+  $("pwa-install-section").hidden = !canInstall;
 }
 
 /* ------------------------------------------------------------
@@ -629,7 +656,7 @@ function renderOriginExplanation(lexeme) {
   const myRequest = request?.key === lexeme.key ? request : null;
   const button = $("btn-generate-origin-explanation");
   button.textContent = explanation ? "重新生成词源解释" : "生成词源解释";
-  button.disabled = Boolean(request);
+  button.disabled = Boolean(request) || !state.aiBridgeAvailable;
 
   const readiness = aiReadinessMessage();
   let status;
@@ -666,7 +693,7 @@ function renderMemoryHook(lexeme) {
   const button = $("btn-generate-hook");
   button.hidden = false;
   button.textContent = hook ? "重新生成记忆钩子" : "生成记忆钩子";
-  button.disabled = Boolean(request);
+  button.disabled = Boolean(request) || !state.aiBridgeAvailable;
 
   const readiness = aiReadinessMessage();
   let status;
@@ -1627,6 +1654,37 @@ function wireEvents() {
    Boot
    ------------------------------------------------------------ */
 
+async function detectAiBridge() {
+  if (navigator.onLine === false) return false;
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), 2500);
+  try {
+    const response = await fetch(window.location.href, {
+      method: "HEAD",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    return response.headers.get("x-word-origin-app") === "word-origin";
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function registerPwa() {
+  if (state.aiBridgeAvailable) return;
+  if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
+  try {
+    const registration = await navigator.serviceWorker.register("./sw.js", { scope: "./" });
+    await navigator.serviceWorker.ready;
+    const worker = registration.active || navigator.serviceWorker.controller;
+    worker?.postMessage({ type: "CACHE_DICTIONARY" });
+  } catch (error) {
+    console.warn("PWA 离线缓存注册失败", error);
+  }
+}
+
 async function boot() {
   try {
     // Open at the page heading and sidebar customizer, not at a browser-restored
@@ -1636,10 +1694,12 @@ async function boot() {
     if (!window.FSRS || typeof window.FSRS.DefaultScheduler !== "function") {
       throw new Error("ts-fsrs 脚本未加载。");
     }
-    const [SQL, dictionaryResponse] = await Promise.all([
+    const [SQL, dictionaryResponse, aiBridgeAvailable] = await Promise.all([
       window.initSqlJs({ locateFile: (file) => `./vendor/sql.js/${file}` }),
-      fetch("./data/dict.sqlite", { cache: "no-store" }),
+      fetch("./data/dict.sqlite"),
+      detectAiBridge(),
     ]);
+    state.aiBridgeAvailable = aiBridgeAvailable;
     if (!dictionaryResponse.ok) {
       throw new Error(`词典文件读取失败（HTTP ${dictionaryResponse.status}）。`);
     }
@@ -1673,12 +1733,14 @@ async function boot() {
     renderStaticInfo();
     fillSettingsForm();
     fillAiForm();
+    applyRuntimeCapabilities();
     renderDeckPicker();
     wireEvents();
     $("loading-view").hidden = true;
     $("study-view").hidden = false;
     window.scrollTo(0, 0);
     await refreshUI({ advance: true, scrollToCard: false });
+    void registerPwa();
     window.scrollTo(0, 0);
     requestAnimationFrame(() => window.scrollTo(0, 0));
     await maybeShowOnboarding();
