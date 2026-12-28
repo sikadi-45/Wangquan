@@ -39,6 +39,7 @@ const MIME = {
   ".json": "application/json; charset=utf-8",
   ".webmanifest": "application/manifest+json; charset=utf-8",
   ".wasm": "application/wasm",
+  ".gz": "application/gzip",
   ".sqlite": "application/vnd.sqlite3",
   ".db": "application/vnd.sqlite3",
   ".svg": "image/svg+xml",

@@ -11,6 +11,7 @@
     "cloud:deploy": "wrangler deploy --config cloudflare/wrangler.toml",
     "cloudbase:deploy": "tcb deploy --yes",
     "data:build": "python pipeline/build_dict.py",
+    "data:runtime": "python pipeline/build_runtime.py",
     "test:data": "python pipeline/test_dict.py",
     "test:unit": "node tests/unit.mjs",
     "test:cloud": "node cloudflare/test/worker.test.mjs",

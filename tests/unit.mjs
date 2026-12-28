@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import initSqlJs from "sql.js";
 import * as FSRS from "ts-fsrs";
@@ -328,6 +329,107 @@ await test("dictionary metadata and initial 20-new-card queue", async () => {
   storage.close();
 });
 
+await test("runtime dictionaries: compressed full, bootstrap queue and background upgrade", async () => {
+  const runtimeGz = fs.readFileSync(path.join(ROOT, "app", "data", "dict.runtime.sqlite.gz"));
+  const bootstrapGz = fs.readFileSync(path.join(ROOT, "app", "data", "dict.bootstrap.sqlite.gz"));
+  assert.equal(runtimeGz[0], 0x1f);
+  assert.equal(runtimeGz[1], 0x8b);
+  assert.ok(
+    runtimeGz.length < DICT_BYTES.length * 0.4,
+    "runtime dictionary should cut the first-load payload substantially",
+  );
+  assert.ok(bootstrapGz.length < 1024 * 1024, "bootstrap dictionary should stay small");
+  const runtimeBytes = new Uint8Array(zlib.gunzipSync(runtimeGz));
+  const bootstrapBytes = new Uint8Array(zlib.gunzipSync(bootstrapGz));
+
+  const runtime = await makeStorage({ dictBytes: runtimeBytes });
+  try {
+    const info = runtime.storage.getDictionaryInfo();
+    assert.equal(info.lexemeCount, 12085);
+    assert.deepEqual(
+      Object.fromEntries(info.decks.map((deck) => [deck.id, deck.count])),
+      { all: 12085, cet4: 4544, cet6: 3991, ielts: 5275, kaoyan: 5045 },
+    );
+    assert.equal(
+      queryDict(runtime.storage, "SELECT count(*) AS count FROM sqlite_master WHERE name = 'wordlist_entry'")[0]
+        .count,
+      0,
+    );
+    const consider = await runtime.storage.getLexeme("consider:v:1");
+    assert.equal(consider.definitionCnFull, consider.definitionCn);
+    assert.ok(consider.etymology.length >= 2);
+    assert.ok(consider.examples.length >= 1);
+
+    const bootstrap = await makeStorage({ dictBytes: bootstrapBytes });
+    try {
+      const bootInfo = bootstrap.storage.getDictionaryInfo();
+      assert.deepEqual(
+        Object.fromEntries(bootInfo.decks.map((deck) => [deck.id, deck.count])),
+        { all: 12085, cet4: 4544, cet6: 3991, ielts: 5275, kaoyan: 5045 },
+      );
+      for (const deck of ["all", "cet4", "cet6", "ielts", "kaoyan"]) {
+        const bootPlan = await bootstrap.storage.getTodayQueue(fixedNow(), {
+          newTarget: 600,
+          reviewLimit: 600,
+          taskLimit: 600,
+          deck,
+        });
+        const fullPlan = await runtime.storage.getTodayQueue(fixedNow(), {
+          newTarget: 600,
+          reviewLimit: 600,
+          taskLimit: 600,
+          deck,
+        });
+        assert.equal(bootPlan.queue.length, 600, `${deck} bootstrap queue should be complete`);
+        assert.deepEqual(
+          bootPlan.queue.map((item) => item.key),
+          fullPlan.queue.map((item) => item.key),
+          `${deck} bootstrap queue should match the full dictionary`,
+        );
+        assert.ok(bootPlan.queue.every((item) => Array.isArray(item.lexeme.etymology)));
+      }
+
+      const hydrated = new Set(
+        queryDict(bootstrap.storage, "SELECT lexeme_key FROM boot_scope").map((row) => row.lexeme_key),
+      );
+      const missing = queryDict(runtime.storage, "SELECT key FROM lexeme ORDER BY frequency DESC").find(
+        (row) => !hydrated.has(row.key),
+      ).key;
+      let release;
+      const fullPromise = new Promise((resolve) => {
+        release = resolve;
+      });
+      const promoted = bootstrap.storage.promoteToFullDictionary(fullPromise);
+      let settled = false;
+      const pending = bootstrap.storage.getLexeme(missing).then((lexeme) => {
+        settled = true;
+        return lexeme;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      assert.equal(settled, false, "unseeded words should wait for the full dictionary");
+      release(runtimeBytes);
+      await promoted;
+      const promotedLexeme = await pending;
+      assert.equal(settled, true);
+      assert.equal(promotedLexeme.key, missing);
+      assert.ok(promotedLexeme.word);
+      assert.equal(
+        (await bootstrap.storage.getTodayQueue(fixedNow(), {
+          newTarget: 600,
+          reviewLimit: 600,
+          taskLimit: 600,
+          deck: "cet6",
+        })).queue.length,
+        600,
+      );
+    } finally {
+      bootstrap.storage.close();
+    }
+  } finally {
+    runtime.storage.close();
+  }
+});
+
 await test("static server serves embedded assets and PWA files", async () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, "app", "manifest.webmanifest"), "utf8"));
   assert.equal(manifest.name, "忘荃 · 背单词");
@@ -345,10 +447,13 @@ await test("static server serves embedded assets and PWA files", async () => {
     assert.ok(fs.existsSync(path.join(ROOT, "app", icon.src)), `${icon.src} must exist`);
   }
   const serviceWorker = fs.readFileSync(path.join(ROOT, "app", "sw.js"), "utf8");
-  assert.match(serviceWorker, /wangquan-shell-v4/);
+  assert.match(serviceWorker, /wangquan-shell-v5/);
   assert.match(serviceWorker, /\.\/ai-core\.js/);
   assert.match(serviceWorker, /CACHE_DICTIONARY/);
   assert.match(serviceWorker, /fetchDictionary/);
+  assert.match(serviceWorker, /dict\.runtime\.sqlite\.gz/);
+  assert.match(serviceWorker, /dict\.bootstrap\.sqlite\.gz/);
+  assert.match(serviceWorker, /cacheProvidedDictionary/);
   assert.match(serviceWorker, /request\.mode === "navigate"/);
   const html = fs.readFileSync(path.join(ROOT, "app", "index.html"), "utf8");
   assert.match(html, /<link rel="manifest" href="\.\/manifest\.webmanifest"/);

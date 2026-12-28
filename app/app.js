@@ -2110,6 +2110,12 @@ function wireEvents() {
    Boot
    ------------------------------------------------------------ */
 
+const LOCAL_BRIDGE_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+function guessAiBridgeAvailable() {
+  return LOCAL_BRIDGE_HOSTS.has(window.location.hostname);
+}
+
 async function detectAiBridge() {
   if (navigator.onLine === false) return false;
   const controller = new AbortController();
@@ -2128,14 +2134,96 @@ async function detectAiBridge() {
   }
 }
 
-async function registerPwa() {
-  if (state.aiBridgeAvailable) return;
+function canDecompressGzip() {
+  try {
+    new DecompressionStream("gzip");
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isGzip(bytes) {
+  return bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+}
+
+async function decompressGzip(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+async function readDictionaryArtifact(relativePath) {
+  const url = new URL(relativePath, document.baseURI).href;
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error(`词库文件读取失败（HTTP ${response.status}）：${relativePath}`);
+  }
+  const received = new Uint8Array(await response.arrayBuffer());
+  if (!isGzip(received)) {
+    // Raw fallback, or a host that transparently decoded the .gz response.
+    return { bytes: received, compressedBytes: received, url };
+  }
+  if (!canDecompressGzip()) throw new Error("当前浏览器不支持 gzip 流式解压。");
+  return {
+    bytes: await decompressGzip(received),
+    compressedBytes: received,
+    url,
+  };
+}
+
+async function loadFullDictionaryArtifact() {
+  if (canDecompressGzip()) {
+    try {
+      return await readDictionaryArtifact("./data/dict.runtime.sqlite.gz");
+    } catch (error) {
+      console.warn("压缩词库读取失败，改用未压缩词库", error);
+    }
+  }
+  return readDictionaryArtifact("./data/dict.sqlite");
+}
+
+async function loadBootstrapDictionaryArtifact() {
+  if (!canDecompressGzip()) return null;
+  try {
+    return await readDictionaryArtifact("./data/dict.bootstrap.sqlite.gz");
+  } catch (error) {
+    console.warn("快速启动词库读取失败，将等待完整词库", error);
+    return null;
+  }
+}
+
+function transferableBuffer(bytes) {
+  if (bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength) return bytes.buffer;
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+function cacheDictionaryInWorker(worker, artifact) {
+  if (!worker || !artifact) return;
+  const payload = transferableBuffer(artifact.compressedBytes || artifact.bytes);
+  worker.postMessage({ type: "CACHE_DICTIONARY", url: artifact.url, payload }, [payload]);
+}
+
+async function registerPwa(aiBridgePromise, dictionaryCache = {}) {
+  const available = await aiBridgePromise;
+  if (state.aiBridgeAvailable !== available) {
+    state.aiBridgeAvailable = available;
+    applyRuntimeCapabilities();
+  }
+  if (available) return;
   if (!("serviceWorker" in navigator) || !window.isSecureContext) return;
   try {
     const registration = await navigator.serviceWorker.register("./sw.js", { scope: "./" });
     await navigator.serviceWorker.ready;
     const worker = registration.active || navigator.serviceWorker.controller;
-    worker?.postMessage({ type: "CACHE_DICTIONARY" });
+    if (!worker) return;
+    cacheDictionaryInWorker(worker, dictionaryCache.initial);
+    if (dictionaryCache.full) {
+      void dictionaryCache.full
+        .then((artifact) => cacheDictionaryInWorker(worker, artifact))
+        .catch(() => {});
+    }
   } catch (error) {
     console.warn("PWA 离线缓存注册失败", error);
   }
@@ -2150,32 +2238,69 @@ async function boot() {
     if (!window.FSRS || typeof window.FSRS.DefaultScheduler !== "function") {
       throw new Error("ts-fsrs 脚本未加载。");
     }
-    const [SQL, dictionaryResponse, aiBridgeAvailable] = await Promise.all([
+    state.aiBridgeAvailable = guessAiBridgeAvailable();
+    const aiBridgePromise = detectAiBridge();
+    const runtimePromise = Promise.all([
       window.initSqlJs({ locateFile: (file) => `./vendor/sql.js/${file}` }),
-      fetch("./data/dict.sqlite"),
-      detectAiBridge(),
+      // The plan specifies FSRS-6.  ts-fsrs 6.x now defaults to FSRS-7, so pin
+      // FSRS-6 explicitly while keeping the library's official preset weights
+      // and target retention at 0.9.
+      window.FSRS.DefaultScheduler({
+        version: "FSRS-6",
+        desiredRetention: 0.9,
+      }),
     ]);
-    state.aiBridgeAvailable = aiBridgeAvailable;
-    if (!dictionaryResponse.ok) {
-      throw new Error(`词典文件读取失败（HTTP ${dictionaryResponse.status}）。`);
-    }
-    const dictBytes = new Uint8Array(await dictionaryResponse.arrayBuffer());
-    // The plan specifies FSRS-6.  ts-fsrs 6.x now defaults to FSRS-7, so pin
-    // FSRS-6 explicitly while keeping the library's official preset weights
-    // and target retention at 0.9.
-    const scheduler = await window.FSRS.DefaultScheduler({
-      version: "FSRS-6",
-      desiredRetention: 0.9,
-    });
+    void runtimePromise.catch(() => {});
+    // Decide which dictionary to load before the WASM/FSRS downloads finish.
+    // Opening IndexedDB is fast and lets the tiny bootstrap file start
+    // downloading in parallel with the application shell.
     const persistence = await openUserPersistence();
     state.persistenceBackend = persistence.backend;
+    const userBytes = await persistence.load();
+
+    let dictionaryArtifact = null;
+    let fullDictionaryPromise = null;
+    let offlineCache = null;
+    if (userBytes && userBytes.length) {
+      // Returning learners may have due cards from any part of the dictionary,
+      // so they wait for the complete (compressed) file before showing cards.
+      dictionaryArtifact = await loadFullDictionaryArtifact();
+      offlineCache = { initial: dictionaryArtifact, full: null };
+    } else {
+      const bootstrapArtifact = await loadBootstrapDictionaryArtifact();
+      if (bootstrapArtifact) {
+        // New learners can start immediately from the 600-words-per-scope
+        // bootstrap while the complete dictionary downloads in the background.
+        dictionaryArtifact = bootstrapArtifact;
+        fullDictionaryPromise = loadFullDictionaryArtifact();
+        void fullDictionaryPromise.catch(() => {});
+        offlineCache = { initial: bootstrapArtifact, full: fullDictionaryPromise };
+      } else {
+        dictionaryArtifact = await loadFullDictionaryArtifact();
+        offlineCache = { initial: dictionaryArtifact, full: null };
+      }
+    }
+    const [SQL, scheduler] = await runtimePromise;
+
     const storage = await SqlJsStorage.create({
       SQL,
-      dictBytes,
-      userBytes: await persistence.load(),
+      dictBytes: dictionaryArtifact.bytes,
+      userBytes,
       scheduler,
       persistUser: (bytes) => persistence.save(bytes),
     });
+    let fullDictionaryReady = null;
+    if (fullDictionaryPromise) {
+      fullDictionaryReady = storage.promoteToFullDictionary(
+        fullDictionaryPromise.then((artifact) => artifact.bytes),
+      );
+      fullDictionaryReady.catch((error) => {
+        console.warn("完整词库后台载入失败，当前继续使用快速启动词库", error);
+        if (state.storage === storage) {
+          showToast("完整词库下载失败，部分词条稍后才可用；请检查网络后刷新重试。", true);
+        }
+      });
+    }
     state.scheduler = scheduler;
     state.storage = storage;
     state.dictInfo = storage.getDictionaryInfo();
@@ -2198,10 +2323,19 @@ async function boot() {
     $("study-view").hidden = false;
     window.scrollTo(0, 0);
     await refreshUI({ advance: true, scrollToCard: false });
-    void registerPwa();
+    void registerPwa(aiBridgePromise, offlineCache);
     window.scrollTo(0, 0);
     requestAnimationFrame(() => window.scrollTo(0, 0));
     await maybeShowOnboarding();
+    if (fullDictionaryReady) {
+      void fullDictionaryReady
+        .then(async () => {
+          if (state.storage !== storage || $("onboarding-dialog").open) return;
+          state.dictInfo = storage.getDictionaryInfo();
+          await refreshUI({ advance: !state.current, scrollToCard: false });
+        })
+        .catch(() => {});
+    }
     if (hasCloudSync()) scheduleCloudSync(600);
   } catch (error) {
     console.error(error);

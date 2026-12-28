@@ -4,14 +4,21 @@
 // desktop app bridge. Bump SHELL_CACHE for shell changes; bump DATA_CACHE when
 // the dictionary data or schema changes.
 
-const SHELL_CACHE = "wangquan-shell-v4";
-const DATA_CACHE = "wangquan-data-exam-index-v2-schema4";
+const SHELL_CACHE = "wangquan-shell-v5";
+const DATA_CACHE = "wangquan-data-compressed-v1";
 
 const SCOPE_URL = new URL("./", self.registration.scope);
 const SCOPE_PATH = SCOPE_URL.pathname;
 const INDEX_URL = new URL("./index.html", SCOPE_URL).href;
 const DICTIONARY_URL = new URL("./data/dict.sqlite", SCOPE_URL).href;
-const DICTIONARY_PATH = new URL(DICTIONARY_URL).pathname;
+const RUNTIME_DICTIONARY_URL = new URL("./data/dict.runtime.sqlite.gz", SCOPE_URL).href;
+const BOOTSTRAP_DICTIONARY_URL = new URL("./data/dict.bootstrap.sqlite.gz", SCOPE_URL).href;
+const DICTIONARY_URLS = new Set([
+  RUNTIME_DICTIONARY_URL,
+  BOOTSTRAP_DICTIONARY_URL,
+  DICTIONARY_URL,
+]);
+const DICTIONARY_PATHS = new Set([...DICTIONARY_URLS].map((url) => new URL(url).pathname));
 
 const SHELL_ASSETS = [
   "./",
@@ -39,12 +46,10 @@ self.addEventListener("install", (event) => {
     (async () => {
       const cache = await caches.open(SHELL_CACHE);
       await cache.addAll(
-        SHELL_ASSETS.map(
-          (asset) =>
-            new Request(new URL(asset, SCOPE_URL).href, {
-              cache: "reload",
-            }),
-        ),
+        // The current page has just fetched these assets.  Reusing the HTTP
+        // cache avoids downloading the whole shell a second time on a first
+        // visit; later online navigations refresh it through networkFirst().
+        SHELL_ASSETS.map((asset) => new Request(new URL(asset, SCOPE_URL).href)),
       );
       await self.skipWaiting();
     })(),
@@ -67,19 +72,40 @@ self.addEventListener("activate", (event) => {
 
 async function fetchDictionary(request) {
   const cache = await caches.open(DATA_CACHE);
-  const cached = await cache.match(DICTIONARY_URL);
+  const cached = await cache.match(request, { ignoreSearch: true });
   if (cached) return cached;
   const response = await fetch(request);
-  if (response.ok) await cache.put(DICTIONARY_URL, response.clone());
+  if (response.ok) await cache.put(request, response.clone());
   return response;
 }
 
 async function warmDictionary() {
   const cache = await caches.open(DATA_CACHE);
-  if (await cache.match(DICTIONARY_URL)) return;
-  const response = await fetch(DICTIONARY_URL, { cache: "no-cache" });
-  if (!response.ok) throw new Error(`Dictionary cache failed: HTTP ${response.status}`);
-  await cache.put(DICTIONARY_URL, response.clone());
+  await Promise.all(
+    [RUNTIME_DICTIONARY_URL, BOOTSTRAP_DICTIONARY_URL].map(async (url) => {
+      if (await cache.match(url)) return;
+      const response = await fetch(url, { cache: "no-cache" });
+      if (!response.ok) throw new Error(`Dictionary cache failed: HTTP ${response.status}`);
+      await cache.put(url, response.clone());
+    }),
+  );
+}
+
+async function cacheProvidedDictionary(data) {
+  if (!(data?.payload instanceof ArrayBuffer) || data.payload.byteLength === 0) return false;
+  const url = new URL(String(data.url || ""), SCOPE_URL);
+  if (url.origin !== SCOPE_URL.origin || !DICTIONARY_URLS.has(url.href)) return false;
+  const cache = await caches.open(DATA_CACHE);
+  await cache.put(
+    url.href,
+    new Response(data.payload, {
+      headers: {
+        "Content-Type": "application/octet-stream",
+        "X-Word-Origin-Cache": "1",
+      },
+    }),
+  );
+  return true;
 }
 
 async function networkFirst(request, fallbackUrl = null) {
@@ -103,7 +129,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== SCOPE_URL.origin || !url.pathname.startsWith(SCOPE_PATH)) return;
   if (url.pathname.startsWith(`${SCOPE_PATH}api/`)) return;
-  if (url.pathname === DICTIONARY_PATH) {
+  if (DICTIONARY_PATHS.has(url.pathname)) {
     event.respondWith(fetchDictionary(request));
     return;
   }
@@ -117,8 +143,16 @@ self.addEventListener("fetch", (event) => {
 self.addEventListener("message", (event) => {
   if (event.data?.type !== "CACHE_DICTIONARY") return;
   event.waitUntil(
-    warmDictionary().catch((error) => {
-      console.warn("[wangquan] dictionary cache warm-up failed", error);
-    }),
+    (async () => {
+      try {
+        // First visits hand over the bytes they already downloaded.  This
+        // avoids downloading the dictionary a second time just to populate
+        // the offline cache.
+        const stored = await cacheProvidedDictionary(event.data);
+        if (!stored) await warmDictionary();
+      } catch (error) {
+        console.warn("[wangquan] dictionary cache warm-up failed", error);
+      }
+    })(),
   );
 });

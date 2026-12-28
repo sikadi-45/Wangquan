@@ -28,6 +28,7 @@ from typing import Any
 from select_words import select_words, write_selection
 from sources import ROOT, SELECT_COUNT
 from wordlists import build_wordlist_index
+from build_runtime import build_runtime_assets
 
 
 OUTPUT_DB = ROOT / "app" / "data" / "dict.sqlite"
@@ -507,6 +508,7 @@ def main() -> None:
     summary = build(entries, selection, wordlist_payload)
     print("[build] " + json.dumps(summary, ensure_ascii=False))
     print(f"[build] wrote {OUTPUT_DB} ({summary['db_bytes'] / 1024:.1f} KB)")
+    build_runtime_assets()
 
 
 if __name__ == "__main__":

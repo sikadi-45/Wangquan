@@ -213,6 +213,21 @@ export class SqlJsStorage {
     this._mutationQueue = Promise.resolve();
     this._syncActive = false;
     this._assertDictionary();
+    this._bootScopes = null;
+    this._bootLexemeKeys = null;
+    this._fullDictionaryPromise = null;
+    // A brand-new user gets a tiny, fully usable bootstrap dictionary first.
+    // The complete dictionary is installed in the background by the caller via
+    // promoteToFullDictionary().
+    if (asOne(this.dictDb, "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'boot_scope'")) {
+      this._bootScopes = new Map();
+      this._bootLexemeKeys = new Set();
+      for (const row of asRows(this.dictDb, "SELECT scope, lexeme_key FROM boot_scope")) {
+        if (!this._bootScopes.has(row.scope)) this._bootScopes.set(row.scope, new Set());
+        this._bootScopes.get(row.scope).add(row.lexeme_key);
+        this._bootLexemeKeys.add(row.lexeme_key);
+      }
+    }
   }
 
   static async create(options) {
@@ -221,10 +236,56 @@ export class SqlJsStorage {
     return storage;
   }
 
-  _assertDictionary() {
-    const table = asOne(this.dictDb, "SELECT name FROM sqlite_master WHERE type='table' AND name='lexeme'");
+  _assertDictionary(db = this.dictDb) {
+    const table = asOne(db, "SELECT name FROM sqlite_master WHERE type='table' AND name='lexeme'");
     if (!table) throw new Error("dict.sqlite 缺少 lexeme 表");
-    this.dictDb.run("PRAGMA query_only = ON");
+    db.run("PRAGMA query_only = ON");
+  }
+
+  /**
+   * Replace the bootstrap dictionary with the complete one.  The old database
+   * is closed only after the new one passed validation; user data lives in a
+   * separate database and is untouched.
+   */
+  promoteToFullDictionary(bytesPromise) {
+    if (!this._bootScopes) return Promise.resolve();
+    if (!this._fullDictionaryPromise) {
+      this._fullDictionaryPromise = Promise.resolve(bytesPromise).then((bytes) => {
+        if (!bytes || !bytes.length) throw new Error("完整词库为空");
+        const next = new this.SQL.Database(bytes);
+        try {
+          this._assertDictionary(next);
+        } catch (error) {
+          try {
+            next.close();
+          } catch {
+            // Keep the original validation error.
+          }
+          throw error;
+        }
+        const previous = this.dictDb;
+        this.dictDb = next;
+        this._bootScopes = null;
+        this._bootLexemeKeys = null;
+        this._dictionaryInfo = null;
+        this._wordlists = null;
+        this._legacyDeckTags = false;
+        this._deckKeyCache.clear();
+        this._deckCountCache.clear();
+        try {
+          previous.close();
+        } catch {
+          // The replacement is already active; a close failure is harmless.
+        }
+      });
+    }
+    return this._fullDictionaryPromise;
+  }
+
+  async _waitForFullDictionary() {
+    if (!this._bootScopes) return;
+    if (!this._fullDictionaryPromise) throw new Error("完整词库仍在准备中");
+    await this._fullDictionaryPromise;
   }
 
   async _initializeUserDatabase() {
@@ -456,6 +517,14 @@ export class SqlJsStorage {
     const id = this._resolveDeckId(deckId);
     if (id === "all") return this.getDictionaryInfo().lexemeCount;
     if (this._deckCountCache.has(id)) return this._deckCountCache.get(id);
+    const deck = this._wordlistRows().find((item) => item.id === id);
+    if (deck && deck.member_count !== undefined && deck.member_count !== null) {
+      const declared = Number(deck.member_count);
+      if (Number.isFinite(declared) && declared >= 0) {
+        this._deckCountCache.set(id, declared);
+        return declared;
+      }
+    }
     const count = this._deckKeys(id).size;
     this._deckCountCache.set(id, count);
     return count;
@@ -558,6 +627,9 @@ export class SqlJsStorage {
   }
 
   async getLexeme(key) {
+    if (this._bootLexemeKeys && !this._bootLexemeKeys.has(key)) {
+      await this._waitForFullDictionary();
+    }
     const row = asOne(this.dictDb, "SELECT * FROM lexeme WHERE key = ?", [key]);
     if (!row) return null;
     const lexeme = this._lexemeFromRow(row);
@@ -593,6 +665,9 @@ export class SqlJsStorage {
   }
 
   async getRootSiblings(part, excludeKey) {
+    // The bootstrap dictionary only contains the first-day words, so a root
+    // sibling list would be misleadingly incomplete.  Wait for the full data.
+    if (this._bootScopes) await this._waitForFullDictionary();
     const normalized = normalizeRoot(part);
     if (!normalized) return [];
     const rows = asRows(
@@ -819,10 +894,37 @@ export class SqlJsStorage {
     if (limit <= 0) return [];
     const existingRows = asRows(this.userDb, "SELECT lexeme_key FROM card");
     const existing = new Set(existingRows.map((row) => row.lexeme_key));
-    const deckKeys = this._deckKeys(deck);
-    const allLexemes = asRows(this.dictDb, "SELECT key, word, frequency FROM lexeme ORDER BY frequency, word")
-      .filter((row) => !deckKeys || deckKeys.has(row.key));
-    const candidates = allLexemes.filter((row) => !existing.has(row.key));
+    const deckId = this._resolveDeckId(deck);
+    let candidates;
+    let rootScopeKeys = null;
+    if (this._bootScopes) {
+      const scopeKeys = this._bootScopes.get(deckId);
+      rootScopeKeys = deckId === "all" ? null : scopeKeys || new Set();
+      const scopedRows = scopeKeys
+        ? asRows(
+            this.dictDb,
+            `SELECT l.key, l.word, l.frequency
+             FROM boot_scope b JOIN lexeme l ON l.key = b.lexeme_key
+             WHERE b.scope = ?
+             ORDER BY l.frequency, l.word`,
+            [deckId],
+          )
+        : [];
+      candidates = scopedRows.filter((row) => !existing.has(row.key));
+      // Every scope ships with its first 600 new words (the daily maximum).
+      // If a later day asks for words beyond that seed, wait for the complete
+      // dictionary instead of returning a subtly different ordering.
+      if (candidates.length < limit) {
+        await this._waitForFullDictionary();
+        return this._newKeysInPriorityOrder(limit, deckId);
+      }
+    } else {
+      const deckKeys = this._deckKeys(deckId);
+      rootScopeKeys = deckKeys;
+      const allLexemes = asRows(this.dictDb, "SELECT key, word, frequency FROM lexeme ORDER BY frequency, word")
+        .filter((row) => !deckKeys || deckKeys.has(row.key));
+      candidates = allLexemes.filter((row) => !existing.has(row.key));
+    }
     if (!existing.size || !candidates.length) {
       return candidates.slice(0, limit).map((row) => row.key);
     }
@@ -834,7 +936,7 @@ export class SqlJsStorage {
     }
     const learnedRoots = new Set();
     for (const key of existing) {
-      if (deckKeys && !deckKeys.has(key)) continue;
+      if (rootScopeKeys && !rootScopeKeys.has(key)) continue;
       for (const root of rootsByKey.get(key) || []) learnedRoots.add(root);
     }
     const scored = candidates.map((row, index) => {

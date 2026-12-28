@@ -73,7 +73,7 @@ try {
   };
   const closeSettings = async () => {
     await page.click("#settings-dialog .modal-actions [data-close]");
-    await page.waitForSelector("#settings-dialog:not([open])");
+    await page.waitForSelector("#settings-dialog:not([open])", { state: "attached" });
   };
   const flip = async () => {
     await page.click("#btn-reveal");
@@ -97,7 +97,7 @@ try {
   await page.fill("#onboarding-total", "20");
   await page.fill("#onboarding-break-every", "10");
   await page.click("#onboarding-form button[type=submit]");
-  await page.waitForSelector("#onboarding-dialog:not([open])");
+  await page.waitForSelector("#onboarding-dialog:not([open])", { state: "attached" });
   await page.waitForSelector("#study-view:not([hidden])");
   await waitForWord("be");
   assert.equal(await page.locator("#answer").isHidden(), true);
@@ -107,25 +107,25 @@ try {
   assert.equal(await page.locator("#error-view").isVisible(), false);
   assert.equal(await page.locator("#deck-picker .deck-option").count(), 5);
   assert.match(await page.locator("#current-deck-note").textContent(), /全部词库/);
-  assert.equal(await page.locator('[data-deck="all"]').getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator('#deck-picker [data-deck="all"]').getAttribute("aria-pressed"), "true");
   assert.match(await page.locator("#header-badge-text").textContent(), /12,085 词/);
   await page.screenshot({ path: path.join(OUT, "01-first-card.png"), fullPage: true });
   console.log("[e2e] initial card, hidden answer and 20-new queue");
 
   // 1a. Deck selector is explicit and scopes the queue.  The automated unit
   // suite verifies every returned lexeme belongs to that word-list membership.
-  await page.click('[data-deck="cet6"]');
+  await page.click('#deck-picker [data-deck="cet6"]');
   await page.waitForFunction(() => document.querySelector("#current-deck-note")?.textContent.includes("CET6"));
-  assert.equal(await page.locator('[data-deck="cet6"]').getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator('#deck-picker [data-deck="cet6"]').getAttribute("aria-pressed"), "true");
   assert.match(await page.locator("#current-deck-note").textContent(), /CET6/);
   await waitForWord("what");
-  await page.click('[data-deck="kaoyan"]');
+  await page.click('#deck-picker [data-deck="kaoyan"]');
   await page.waitForFunction(() => document.querySelector("#current-deck-note")?.textContent.includes("考研"));
   await waitForWord("to");
-  await page.click('[data-deck="ielts"]');
+  await page.click('#deck-picker [data-deck="ielts"]');
   await page.waitForFunction(() => document.querySelector("#current-deck-note")?.textContent.includes("雅思"));
   await waitForWord("be");
-  await page.click('[data-deck="cet4"]');
+  await page.click('#deck-picker [data-deck="cet4"]');
   await page.waitForFunction(() => document.querySelector("#current-deck-note")?.textContent.includes("CET4"));
   await waitForWord("be");
   console.log("[e2e] deck picker has 5 imported scopes and selection rescopes the queue");
@@ -141,9 +141,11 @@ try {
   assert.equal(await page.locator("#daily-plan-card").isVisible(), true);
   await page.uncheck('input[data-sidebar-card="dailyPlan"]');
   await page.uncheck('input[data-sidebar-card="nextReview"]');
+  await page.uncheck('input[data-sidebar-card="etymology"]');
   assert.equal(await page.locator("#sidebar-empty-note").isVisible(), true);
   await page.check('input[data-sidebar-card="dailyPlan"]');
   await page.check('input[data-sidebar-card="nextReview"]');
+  await page.check('input[data-sidebar-card="etymology"]');
   await page.check('input[data-sidebar-card="howItWorks"]');
   assert.equal(await page.locator("#how-it-works-card").isVisible(), true);
   assert.equal(await page.locator("#sidebar-empty-note").isHidden(), true);
@@ -154,11 +156,10 @@ try {
   // 2. Every word exposes etymology; the panel stays collapsed until opened.
   await flip();
   assert.equal(await page.locator("#word").textContent(), "be");
-  assert.equal(await page.locator("#etymology-panel").isVisible(), true);
-  assert.equal(await page.locator("#etymology-panel").getAttribute("open"), null);
+  assert.equal(await page.locator("#etymology-content").isVisible(), true);
+  assert.equal(await page.locator("#etymology-placeholder").isHidden(), true);
   const intervals = await page.locator(".rate-interval").allTextContents();
   assert.ok(intervals.every((text) => text !== "—" && text.length > 0), "rating previews missing");
-  await page.click("#etymology-panel summary");
   await page.waitForFunction(() => document.querySelectorAll("#chain-list .chain-step").length >= 2);
   const partsBadge = (await page.locator("#parts-source").textContent()).trim();
   assert.equal(partsBadge, "待补充");
@@ -176,16 +177,15 @@ try {
   // 3. The next card behaves identically; AI services are exposed inline and
   // are not called until their own button is clicked.
   await flip();
-  assert.equal(await page.locator("#etymology-panel").isVisible(), true);
-  assert.equal(await page.locator("#etymology-panel").getAttribute("open"), null);
+  assert.equal(await page.locator("#etymology-content").isVisible(), true);
+  assert.equal(await page.locator("#etymology-placeholder").isHidden(), true);
   assert.equal(await page.locator("#hook-block").isVisible(), true);
   assert.equal(await page.locator("#origin-explanation-block").isVisible(), true);
   assert.match(await page.locator("#btn-generate-origin-explanation").textContent(), /生成词源解释/);
-  await page.click("#etymology-panel summary");
   await page.waitForFunction(() => document.querySelectorAll("#chain-list .chain-step").length >= 2);
   assert.match(await page.locator("#chain-list").textContent(), /继承自|派生自|借自/);
   assert.match(await page.locator("#note-block").textContent(), /词典原文/);
-  await page.locator("#etymology-panel").scrollIntoViewIfNeeded();
+  await page.locator("#etymology-card").scrollIntoViewIfNeeded();
   await page.screenshot({ path: path.join(OUT, "03-etymology-chain.png") });
   await page.keyboard.press("3");
   await waitForWord("of");
@@ -228,7 +228,7 @@ try {
   assert.match(await page.locator("#new-target-preview").textContent(), /80/);
   await page.screenshot({ path: path.join(OUT, "04-settings.png") });
   await page.click("#settings-form button[type=submit]");
-  await page.waitForSelector("#settings-dialog:not([open])");
+  await page.waitForSelector("#settings-dialog:not([open])", { state: "attached" });
   await page.waitForFunction(() => document.getElementById("toast")?.textContent?.includes("已保存"));
   await openSettings();
   assert.equal(await page.inputValue("#setting-review"), "80");
@@ -265,7 +265,7 @@ try {
   assert.equal(await page.inputValue("#setting-review"), "80");
   page.once("dialog", (dialog) => dialog.accept());
   await page.setInputFiles("#import-file", backupPath);
-  await page.waitForSelector("#settings-dialog:not([open])");
+  await page.waitForSelector("#settings-dialog:not([open])", { state: "attached" });
   await waitForWord("of");
   await page.waitForFunction(() => document.getElementById("toast")?.textContent?.includes("已恢复备份"));
   assert.equal(await page.locator("#stat-total-done").textContent(), "2");
@@ -286,7 +286,7 @@ try {
   assert.doesNotMatch(infoText, /实验/);
   await page.screenshot({ path: path.join(OUT, "05-info.png") });
   await page.click("#info-dialog .modal-actions [data-close]");
-  await page.waitForSelector("#info-dialog:not([open])");
+  await page.waitForSelector("#info-dialog:not([open])", { state: "attached" });
   console.log("[e2e] dictionary/source dialog shows attribution and AI labelling");
 
   // 8. Small-screen layout has no horizontal overflow.
